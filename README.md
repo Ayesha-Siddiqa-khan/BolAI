@@ -13,15 +13,15 @@ BOL AI installs and runs alongside Handy: it has its own identifier (`com.bolai.
 
 No model or runtime is claimed as supported until a real inference has succeeded on it.
 
+**Branding and affiliation.** The MIT licence covers Handy's code. The Handy name, logo, icon and brand assets are not open source, and BOL AI uses none of them: its name, logo and icons are its own. BOL AI is an independent fork. It is not affiliated with, endorsed by or supported by Handy or its author, and Handy's sponsors and integrations are not BOL AI's.
+
 ---
 
 ## Upstream project documentation (Handy)
 
-The remainder of this file is the upstream Handy README, kept for attribution and build instructions.
+The remainder of this file is the upstream Handy README, kept for attribution and build instructions. Its sponsor and third-party integration sections have been removed because they relate to Handy, not BOL AI.
 
 # Handy
-
-[![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.com/invite/WVBeWsNXK4)
 
 **A free, open source, and extensible speech-to-text application that works completely offline.**
 
@@ -72,36 +72,6 @@ The process is entirely local:
 ### Development Setup
 
 For detailed build instructions including platform-specific requirements, see [BUILD.md](BUILD.md).
-
-## Sponsors
-
-<div align="center">
-  We're grateful for the support of our sponsors who help make Handy possible:
-  <br><br>
-  <a href="https://wordcab.com">
-    <img src="sponsor-images/wordcab.png" alt="Wordcab" width="120" height="120">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/epicenter-so/epicenter">
-    <img src="sponsor-images/epicenter.png" alt="Epicenter" width="120" height="120">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://boltai.com?utm_source=handy">
-    <img src="sponsor-images/boltai.jpg" alt="Bolt AI" width="120" height="120">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://cantydigital.com.au/">
-    <img src="sponsor-images/cantydigital.png" alt="Canty Digital" width="120" height="120">
-  </a>
-</div>
-
-## Integrations
-
-<a href="https://www.raycast.com/mattiacolombomc/handy" title="Install Handy Raycast Extension"><img src="https://www.raycast.com/mattiacolombomc/handy/install_button@2x.png?v=1.1" height="64" style="height: 64px;" alt="Install handy Raycast Extension" /></a>
-
-Control Handy from [Raycast](https://www.raycast.com) — start/stop recording, browse transcript history, manage dictionary, switch models and languages.
-
-[Source](https://github.com/mattiacolombomc/raycast-handy) · by [@mattiacolombomc](https://github.com/mattiacolombomc)
 
 ### Debug Mode
 
@@ -438,12 +408,12 @@ Handy uses `gtk-layer-shell` for its recording overlay and links against it at r
 
 If it is already installed and you still see startup problems, try reinstalling it (e.g. `sudo pacman -S gtk-layer-shell` again) in case the library files were corrupted by a partial upgrade.
 
-**2. Disable the GTK layer shell overlay (`HANDY_NO_GTK_LAYER_SHELL`)**
+**2. Disable the GTK layer shell overlay (`BOLAI_NO_GTK_LAYER_SHELL`)**
 
 If installing the library does not help, you can skip `gtk-layer-shell` initialization entirely as a workaround. On some compositors (notably KDE Plasma under Wayland) it has been reported to interact poorly with the recording overlay. With this variable set, the overlay falls back to a regular always-on-top window:
 
 ```bash
-HANDY_NO_GTK_LAYER_SHELL=1 handy
+BOLAI_NO_GTK_LAYER_SHELL=1 handy
 ```
 
 **3. Configure the WebKit renderer (`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DMABUF_RENDERER_FORCE_SHM`)**
@@ -473,7 +443,7 @@ Fully quit Handy, including its tray instance, before testing a value. Running a
 Set the variable in the environment of the launcher that actually starts Handy. Shell profile exports may not apply to desktop-menu or autostart launches. If you launch Handy from a `.desktop` file, you can prefix the `Exec=` line, e.g.:
 
 ```ini
-Exec=env HANDY_NO_GTK_LAYER_SHELL=1 handy
+Exec=env BOLAI_NO_GTK_LAYER_SHELL=1 handy
 ```
 
 Handy's built-in autostart rewrites its generated desktop entry, so editing that entry is not a durable workaround. For autostart, use an appropriate session/service environment, or disable Handy's built-in autostart and manage your own startup entry with the required variable.
@@ -486,21 +456,21 @@ If the recording overlay is empty or bordered, fully quit Handy and launch a
 [native installation](BUILD.md#linux-install-from-source) with Wayland enabled:
 
 ```bash
-env -u HANDY_NO_GTK_LAYER_SHELL GDK_BACKEND=wayland handy
+env -u BOLAI_NO_GTK_LAYER_SHELL GDK_BACKEND=wayland handy
 ```
 
 If this works, apply `GDK_BACKEND=wayland` only to Handy's launcher.
 
 The AppImage forces `GDK_BACKEND=x11` in its launch script, after your environment, so
-`GDK_BACKEND=wayland ./Handy.AppImage` has no effect. Use `HANDY_GDK_BACKEND` instead; Handy copies it
+`GDK_BACKEND=wayland ./Handy.AppImage` has no effect. Use `BOLAI_GDK_BACKEND` instead; Handy copies it
 into `GDK_BACKEND` before GTK starts:
 
 ```bash
-HANDY_GDK_BACKEND=wayland ./Handy_x.y.z_amd64.AppImage
+BOLAI_GDK_BACKEND=wayland ./Handy_x.y.z_amd64.AppImage
 ```
 
 For a launcher, put the variable in the `.desktop` entry, for example
-`Exec=env HANDY_GDK_BACKEND=wayland /path/to/Handy_x.y.z_amd64.AppImage`.
+`Exec=env BOLAI_GDK_BACKEND=wayland /path/to/Handy_x.y.z_amd64.AppImage`.
 
 Try native Wayland if the AppImage shows a frozen Language dropdown, a black window after closing
 to the tray and relaunching ([#1729](https://github.com/cjpais/Handy/issues/1729)), or exits with
@@ -508,14 +478,14 @@ to the tray and relaunching ([#1729](https://github.com/cjpais/Handy/issues/1729
 ([#2034](https://github.com/cjpais/Handy/issues/2034)). The AppImage defaults to X11 because of
 [tauri#8541](https://github.com/tauri-apps/tauri/issues/8541), so this stays opt-in.
 
-### Vulkan Overlays and Capture Tools on Windows (`HANDY_KEEP_VULKAN_IMPLICIT_LAYERS`)
+### Vulkan Overlays and Capture Tools on Windows (`BOLAI_KEEP_VULKAN_IMPLICIT_LAYERS`)
 
 On Windows, Handy asks the Vulkan loader to skip implicit layers to avoid crashes caused by overlay and capture hooks ([#2049](https://github.com/cjpais/Handy/issues/2049)). GPU acceleration remains enabled; this does not change system-wide settings.
 
 To opt out for GPU selection or debugging tools, fully quit Handy (including the tray icon), then run both commands in the same PowerShell window:
 
 ```powershell
-$env:HANDY_KEEP_VULKAN_IMPLICIT_LAYERS = "1"
+$env:BOLAI_KEEP_VULKAN_IMPLICIT_LAYERS = "1"
 & "$env:ProgramFiles\Handy\handy.exe"
 ```
 

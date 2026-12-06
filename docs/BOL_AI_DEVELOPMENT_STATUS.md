@@ -50,3 +50,25 @@ No model has been run. No runtime has been probed. No model or runtime is claime
 - Registry module in an isolated scratch crate (`cargo test --offline`, no native dependencies, command layer and `file_path` stubbed out): **11 of 11 tests passed.** This covers `compat`, `discover` and `store`, not `commands/registry.rs`, `lib.rs` wiring or specta bindings.
 - Not executed: `cargo clippy`, full `cargo test`, debug launch (all need the native build), Context7 lookups (not needed so far).
 - Runtime version probes: done, see the compatibility matrix.
+
+## Identifier rename (2026-12-07, owner-approved)
+Runtime environment variables `HANDY_*` are now `BOLAI_*` in `src-tauri/src`, `src`, the locale strings, `AGENTS.md` and `README.md` (including `__BOLAI_SYSTEM_LANGUAGES__`). **Not compiled**; lint, `tsc`, translation check and `cargo fmt --check` pass.
+Deliberately left unchanged:
+- Build-time variables `HANDY_VC_REDIST_DIRS` and `HANDY_FORCE_AI_STUB` (`build.rs`, set by protected CI workflows).
+- `flake.nix` still sets `HANDY_DISABLE_UPDATER`; harmless, because updates are forced off in code.
+- External names: the `handy-keys` and `handy-recorder` crates, `@handy-computer/models`, catalogue URLs and Hugging Face repo ids, and the persisted `handy_keys` setting value.
+- Internal file and module names (`handy_keys.rs`, `handy.png`, `handy_warning.png`).
+
+## Owner-run build results (2026-12-07, run by the owner in their own terminal)
+- `cargo check`: **passed** (about 16 min first build). The backend compiles, including `registry/`, `commands/registry.rs` and the `BOLAI_*` renames.
+- `cargo clippy`: **passed.** One new warning of ours: `approval_valid` unused (until the worker launcher uses it). Other warnings are upstream.
+- `cargo test`: the harness could not start the test program (`STATUS_DLL_NOT_FOUND`) until the DLLs from `src-tauri/transcribe-libs` were copied next to it. Running the test program directly with `registry::`: **11 passed, 0 failed** (362 other tests filtered out, not yet run).
+- Full test program (owner-run, DLLs copied next to it): **353 passed, 0 failed, 20 ignored.** The ignored tests are upstream engine tests needing a worker exe, a model and a WAV; they were not run.
+- Still pending: debug launch (regenerates `src/bindings.ts`), end-to-end inference tests, running the 20 ignored engine tests.
+
+## First debug launch (owner-run, 2026-12-07)
+- `bun run tauri dev` started `bolai.exe` after the DLLs from `src-tauri/transcribe-libs` and the `resources` folder were copied into `target/debug` by hand (`tauri dev` did not copy them). **Dev-setup issue to fix.**
+- Data directory is `%APPDATA%\com.bolai.desktop` (separate from Handy). Verified from the log.
+- transcribe-cpp initialised with two devices (Vulkan0, CPU); Whisper large-v3 Q8_0 loaded; Silero VAD, microphone, shortcuts initialised; a 1.4 s recording started a transcription. **The transcription result and paste were not shown in the log, so dictation end to end is still unverified.**
+- Autostart warning in dev is expected (not an installed build).
+- Not yet checked by eye: the BOL AI window, logo, tray icon, "Library" page, `bindings.ts` regeneration.

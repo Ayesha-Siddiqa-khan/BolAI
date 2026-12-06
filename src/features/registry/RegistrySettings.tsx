@@ -65,8 +65,11 @@ export const RegistrySettings: React.FC = () => {
               <li key={m.model.id} className="text-sm">
                 <span className="font-medium">{m.model.name}</span>{" "}
                 <span className="text-ink-3">
-                  {t(`registry.format.${m.model.format}`)} ·{" "}
-                  {t(`registry.modelStatus.${m.status}`)}
+                  {t(`registry.task.${m.model.task}`)} ·{" "}
+                  {t(`registry.format.${m.model.format}`)}
+                  {m.model.architecture
+                    ? ` · ${m.model.architecture}`
+                    : ""} · {t(`registry.modelStatus.${m.status}`)}
                 </span>
               </li>
             ))}

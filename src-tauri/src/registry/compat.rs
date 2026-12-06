@@ -83,7 +83,10 @@ pub fn model_status(m: &RegistryModel, runtimes: &[RegistryRuntime]) -> (ModelSt
     if !m.missing_files.is_empty() {
         return (ModelStatus::IncompletePackage, vec![]);
     }
-    if m.format == Format::PyTorch || m.format == Format::Safetensors {
+    if matches!(
+        m.format,
+        Format::PyTorch | Format::Safetensors | Format::Cactus
+    ) {
         // No bundled path runs raw framework checkpoints.
         return (ModelStatus::UnsupportedOnThisProfile, vec![]);
     }

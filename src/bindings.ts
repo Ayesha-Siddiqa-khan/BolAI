@@ -798,10 +798,6 @@ async rescanLocalModels() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * BOL AI registry commands. HAND-ADDED, NOT GENERATED: regenerate by running
- * the app in debug (tauri-specta rewrites this file) and discard this block.
- */
 async registrySnapshot() : Promise<Result<RegistrySnapshot, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("registry_snapshot") };
@@ -810,6 +806,9 @@ async registrySnapshot() : Promise<Result<RegistrySnapshot, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Read-only scan of a user-chosen library folder. Nothing is copied or executed.
+ */
 async registryScanRoot(root: string) : Promise<Result<RegistrySnapshot, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("registry_scan_root", { root }) };
@@ -818,6 +817,9 @@ async registryScanRoot(root: string) : Promise<Result<RegistrySnapshot, string>>
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Explicit user approval of an external executable for a runtime slot.
+ */
 async registryApproveRuntime(runtimeId: string, executable: string) : Promise<Result<RegistrySnapshot, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("registry_approve_runtime", { runtimeId, executable }) };
@@ -1051,10 +1053,8 @@ async updateRecordingRetentionPeriod(period: string) : Promise<Result<null, stri
 }
 },
 /**
- * Checks if the Mac is a laptop by detecting battery presence
- * 
- * This uses pmset to check for battery information.
- * Returns true if a battery is detected (laptop), false otherwise (desktop)
+ * Stub implementation for non-macOS platforms
+ * Always returns false since laptop detection is macOS-specific
  */
 async isLaptop() : Promise<Result<boolean, string>> {
     try {
@@ -1235,6 +1235,14 @@ export type ChineseScript =
 "traditional_hk"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
+/**
+ * On-disk weight/packaging format, detected from files present.
+ */
+export type Format = "gguf" | "onnx" | "c_translate_2" | "safetensors" | "py_torch" | 
+/**
+ * Cactus `.cact` packages (no runtime shipped).
+ */
+"cactus" | "unknown"
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1356,7 +1364,20 @@ sha256: string | null } } |
  * in a shared cache. Nothing to download.
  */
 "Local"
+export type ModelStatus = "compatible_testing_required" | "runtime_missing" | "incomplete_package" | "unsupported_on_this_profile" | "architecture_unverified" | "not_a_model" | 
+/**
+ * Only set after a recorded successful inference.
+ */
+"verified"
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
+/**
+ * A model plus its computed status, for the UI.
+ */
+export type ModelView = { model: RegistryModel; status: ModelStatus; 
+/**
+ * Ids of runtimes that could run it.
+ */
+runtime_ids: string[] }
 export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource; 
 /**
  * What only Rust knows, such as a model name or a raw error.
@@ -1438,10 +1459,64 @@ export type RecordingPhase =
 "cancelled"
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 export type RecordingStateEvent = { phase: RecordingPhase }
+export type RegistryModel = { 
+/**
+ * Stable id: hash of the canonical absolute path.
+ */
+id: string; name: string; 
+/**
+ * Canonical absolute path. The registry never copies or moves it.
+ */
+path: string; task: Task; format: Format; size_bytes: number; 
+/**
+ * Declared licence if a model card/config states one, else `None`.
+ */
+licence: string | null; 
+/**
+ * Architecture string from GGUF header or config.json, if present.
+ */
+architecture: string | null; notes: string[]; 
+/**
+ * Files the packaging needs but which are missing.
+ */
+missing_files: string[]; 
+/**
+ * Set when a real inference has succeeded (user-run test only).
+ */
+verified: boolean }
+export type RegistryRuntime = { id: string; name: string; kind: RuntimeKind; 
+/**
+ * Absolute path to an approved executable/environment, if external.
+ */
+executable: string | null; 
+/**
+ * SHA-256 of the executable at approval time. A mismatch revokes approval.
+ */
+approved_sha256: string | null; enabled: boolean; formats: Format[]; tasks: Task[] }
+export type RegistrySnapshot = { roots: string[]; models: ModelView[]; runtimes: RuntimeView[] }
 /**
  * A retired ONNX model found on disk.
  */
 export type RetiredModel = { id: string; name: string; size_mb: number; replacement_repo: string }
+export type RuntimeKind = 
+/**
+ * Bundled `transcribe-cpp` worker (ASR GGML/GGUF).
+ */
+"transcribe_cpp" | 
+/**
+ * External `llama.cpp` style server/CLI chosen by the user.
+ */
+"llama_cpp" | 
+/**
+ * External Python environment (onnxruntime / ctranslate2 / faster-whisper …).
+ */
+"python_env" | 
+/**
+ * Any other executable the user explicitly approved.
+ */
+"custom_executable"
+export type RuntimeStatus = "available" | "installed" | "not_installed" | "configuration_required" | "incompatible" | "disabled" | "error" | "testing_required"
+export type RuntimeView = { runtime: RegistryRuntime; status: RuntimeStatus }
 export type SecretMap = Partial<{ [key in string]: string }>
 export type SecureInputStatus = { 
 /**
@@ -1527,6 +1602,7 @@ export type StreamTextEvent = { committed: string; tentative: string }
  * Semantic kind of "working" phase, used to localize the spinner label.
  */
 export type StreamWorkKind = "transcribing" | "polishing"
+export type Task = "speech_recognition" | "text_generation" | "translation" | "text_to_speech" | "ocr" | "unknown"
 /**
  * UI appearance mode. `System` follows the OS `prefers-color-scheme`; `Light`
  * and `Dark` force one of the two palettes Handy already ships.
@@ -1637,13 +1713,3 @@ function __makeEvents__<T extends Record<string, any>>(
 		},
 	);
 }
-
-export type RegistryTask = "speech_recognition" | "text_generation" | "translation" | "text_to_speech" | "ocr" | "unknown"
-export type RegistryFormat = "gguf" | "onnx" | "ctranslate2" | "safetensors" | "py_torch" | "unknown"
-export type RegistryModelStatus = "compatible_testing_required" | "runtime_missing" | "incomplete_package" | "unsupported_on_this_profile" | "architecture_unverified" | "not_a_model" | "verified"
-export type RegistryRuntimeStatus = "available" | "installed" | "not_installed" | "configuration_required" | "incompatible" | "disabled" | "error" | "testing_required"
-export type RegistryModel = { id: string; name: string; path: string; task: RegistryTask; format: RegistryFormat; size_bytes: number; licence: string | null; architecture: string | null; notes: string[]; missing_files: string[]; verified: boolean }
-export type RegistryRuntime = { id: string; name: string; kind: string; executable: string | null; approved_sha256: string | null; enabled: boolean; formats: RegistryFormat[]; tasks: RegistryTask[] }
-export type ModelView = { model: RegistryModel; status: RegistryModelStatus; runtime_ids: string[] }
-export type RuntimeView = { runtime: RegistryRuntime; status: RegistryRuntimeStatus }
-export type RegistrySnapshot = { roots: string[]; models: ModelView[]; runtimes: RuntimeView[] }

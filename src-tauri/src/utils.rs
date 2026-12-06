@@ -331,24 +331,24 @@ pub fn gamescope_wsi_disabled_by_handy() -> bool {
     GAMESCOPE_WSI_DISABLED_BY_HANDY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The `GDK_BACKEND` value requested through `HANDY_GDK_BACKEND`, if any.
+/// The `GDK_BACKEND` value requested through `BOLAI_GDK_BACKEND`, if any.
 /// Empty or whitespace-only values count as unset.
 #[cfg(target_os = "linux")]
 fn requested_gdk_backend(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// Copy `HANDY_GDK_BACKEND` into `GDK_BACKEND` when it is set.
+/// Copy `BOLAI_GDK_BACKEND` into `GDK_BACKEND` when it is set.
 ///
 /// The AppImage's `apprun-hooks/linuxdeploy-plugin-gtk.sh` unconditionally
 /// runs `export GDK_BACKEND=x11` (a workaround for tauri-apps/tauri#8541) after
 /// the user's environment, so `GDK_BACKEND=wayland ./Handy.AppImage` never
 /// reaches Handy. The hook cannot overwrite a variable it does not know about,
-/// so `HANDY_GDK_BACKEND=wayland ./Handy.AppImage` is the opt-in to native
+/// so `BOLAI_GDK_BACKEND=wayland ./Handy.AppImage` is the opt-in to native
 /// Wayland (cjpais/Handy#1729, #2034). Must run before GTK initializes.
 #[cfg(target_os = "linux")]
 pub fn apply_handy_gdk_backend() {
-    let requested = std::env::var("HANDY_GDK_BACKEND").ok();
+    let requested = std::env::var("BOLAI_GDK_BACKEND").ok();
     if let Some(backend) = requested_gdk_backend(requested.as_deref()) {
         std::env::set_var("GDK_BACKEND", backend);
     }
@@ -414,20 +414,20 @@ mod tests {
     #[test]
     fn env_flag_enabled_true_for_truthy_values() {
         for value in ["1", "true", "TRUE", "yes", "on", " 1 "] {
-            std::env::set_var("HANDY_TEST_FLAG_TRUTHY", value);
-            assert!(env_flag_enabled("HANDY_TEST_FLAG_TRUTHY"), "{value:?}");
+            std::env::set_var("BOLAI_TEST_FLAG_TRUTHY", value);
+            assert!(env_flag_enabled("BOLAI_TEST_FLAG_TRUTHY"), "{value:?}");
         }
-        std::env::remove_var("HANDY_TEST_FLAG_TRUTHY");
+        std::env::remove_var("BOLAI_TEST_FLAG_TRUTHY");
     }
 
     #[test]
     fn env_flag_enabled_false_for_falsy_or_unset() {
-        assert!(!env_flag_enabled("HANDY_TEST_FLAG_UNSET"));
+        assert!(!env_flag_enabled("BOLAI_TEST_FLAG_UNSET"));
 
         for value in ["0", "false", "FALSE", "no", "off", ""] {
-            std::env::set_var("HANDY_TEST_FLAG_FALSY", value);
-            assert!(!env_flag_enabled("HANDY_TEST_FLAG_FALSY"), "{value:?}");
+            std::env::set_var("BOLAI_TEST_FLAG_FALSY", value);
+            assert!(!env_flag_enabled("BOLAI_TEST_FLAG_FALSY"), "{value:?}");
         }
-        std::env::remove_var("HANDY_TEST_FLAG_FALSY");
+        std::env::remove_var("BOLAI_TEST_FLAG_FALSY");
     }
 }

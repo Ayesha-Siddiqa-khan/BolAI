@@ -42,6 +42,8 @@ pub enum Format {
     CTranslate2,
     Safetensors,
     PyTorch,
+    /// Cactus `.cact` packages (no runtime shipped).
+    Cactus,
     Unknown,
 }
 

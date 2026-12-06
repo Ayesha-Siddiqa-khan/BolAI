@@ -743,7 +743,7 @@
       "updateChecks": {
         "label": "अपडेटहरू जाँच गर्नुहोस्",
         "description": "BOL AI को नयाँ संस्करण स्वतः जाँच गर्नुहोस्",
-        "lockedDescription": "प्रणाली कन्फिगरेसनद्वारा असक्षम पारिएको (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "प्रणाली कन्फिगरेसनद्वारा असक्षम पारिएको (BOLAI_DISABLE_UPDATER)"
       },
       "whatsNewPreview": {
         "title": "नयाँ के छ पूर्वावलोकन",
@@ -1006,10 +1006,12 @@
     "format": {
       "gguf": "GGUF",
       "onnx": "ONNX",
-      "ctranslate2": "CTranslate2",
       "safetensors": "Safetensors",
       "py_torch": "PyTorch",
-      "unknown": "Unknown"
+      "unknown": "Unknown",
+      "c_translate_2": "CTranslate2",
+      "cactus": "Cactus",
+      "c_translate2": "CTranslate2"
     },
     "modelStatus": {
       "compatible_testing_required": "Compatible – testing required",
@@ -1029,6 +1031,14 @@
       "disabled": "Disabled",
       "error": "Error",
       "testing_required": "Testing required"
+    },
+    "task": {
+      "speech_recognition": "Speech recognition",
+      "text_generation": "Text generation",
+      "translation": "Translation",
+      "text_to_speech": "Text to speech",
+      "ocr": "OCR",
+      "unknown": "Task unknown"
     }
   }
 }

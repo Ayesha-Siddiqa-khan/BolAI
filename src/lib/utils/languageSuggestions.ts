@@ -5,14 +5,14 @@ import { LANGUAGES } from "@/lib/constants/languages";
 declare global {
   interface Window {
     /** Injected before scripts run (`system_languages.rs`); absent in a browser. */
-    __HANDY_SYSTEM_LANGUAGES__?: {
+    __BOLAI_SYSTEM_LANGUAGES__?: {
       languages: string[];
       chinese_script: ChineseScript | null;
     };
   }
 }
 
-const system = () => window.__HANDY_SYSTEM_LANGUAGES__;
+const system = () => window.__BOLAI_SYSTEM_LANGUAGES__;
 const locale = () => navigator.language || "en-US";
 
 export const isChinese = (code: string) => code === "zh" || code === "yue";

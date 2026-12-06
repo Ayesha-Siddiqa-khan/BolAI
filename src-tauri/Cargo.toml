@@ -1,5 +1,5 @@
 [package]
-name = "handy"
+name = "bolai"
 version = "0.10.2"
 description = "BOL AI - local-first voice typing and AI desktop application (based on Handy)"
 authors = ["BOL AI", "cjpais (Handy upstream)"]

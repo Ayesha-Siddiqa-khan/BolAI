@@ -49,7 +49,9 @@ pub async fn registry_scan_root(app: AppHandle, root: String) -> Result<Registry
         if !r.roots.contains(&canon_s) {
             r.roots.push(canon_s);
         }
-        store::merge_models(&mut r, discover::scan_root(&canon));
+        let found = discover::scan_root(&canon);
+        store::prune_under_root(&mut r, &canon, &found);
+        store::merge_models(&mut r, found);
         store::save(&path, &r)?;
         Ok(snapshot(&r))
     })

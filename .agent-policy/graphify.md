@@ -8,6 +8,8 @@ per agent.
 
 - CLI: `C:\Users\Rising\.local\bin\graphify.exe`
 - Version: `graphify 0.9.115`
+- Local map built 2026-12-07: 5142 nodes, 12532 edges, 225 communities
+  (`graphify update .`, offline AST only; 38 unclassified files skipped)
 - Graph output default: `graphify-out/graph.json` (git-ignored, never commit)
 - Help verified locally, including: `install [--platform P]`, `hook install`,
   `hook status`, `update`, `query`, `path`, `explain`, `section`, `affected`,

@@ -62,6 +62,13 @@ pub fn merge_models(r: &mut Registry, found: Vec<RegistryModel>) {
     }
 }
 
+/// After rescanning `root`, drop entries under it that were not found again
+/// (deleted, moved, or no longer classified as models). Entries elsewhere are kept.
+pub fn prune_under_root(r: &mut Registry, root: &Path, found: &[RegistryModel]) {
+    r.models
+        .retain(|m| !Path::new(&m.path).starts_with(root) || found.iter().any(|f| f.id == m.id));
+}
+
 pub fn sha256_file(p: &Path) -> Result<String, String> {
     let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
@@ -98,6 +105,29 @@ pub fn approval_valid(rt: &RegistryRuntime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescan_prunes_vanished_entries_under_root_only() {
+        let mk = |id: &str, path: &str| RegistryModel {
+            id: id.into(),
+            name: id.into(),
+            path: path.into(),
+            task: Task::Unknown,
+            format: Format::Gguf,
+            size_bytes: 0.0,
+            licence: None,
+            architecture: None,
+            notes: vec![],
+            missing_files: vec![],
+            verified: false,
+        };
+        let mut r = Registry::default();
+        r.models = vec![mk("a", "/lib/a"), mk("b", "/lib/b"), mk("c", "/other/c")];
+        let found = vec![mk("a", "/lib/a")];
+        prune_under_root(&mut r, Path::new("/lib"), &found);
+        let ids: Vec<_> = r.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+    }
 
     #[test]
     fn newer_schema_is_not_adopted() {
