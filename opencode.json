@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "AGENTS.md",
+    ".agent-policy/README.md",
+    ".agent-policy/rules.md",
+    ".agent-policy/security.md",
+    ".agent-policy/architecture.md",
+    ".agent-policy/skills.md",
+    ".agent-policy/graphify.md"
+  ]
+}

@@ -1,0 +1,4 @@
+src-tauri/src/catalog/catalog.json -text
+
+# Project-local Git hooks must keep LF endings on every platform.
+.githooks/* text eol=lf

@@ -1,0 +1,19 @@
+---
+description: Shared project agent policy for BolAI / Handy
+alwaysApply: true
+---
+
+Read and follow the shared project policy before making changes:
+
+- `.agent-policy/README.md` (index and precedence)
+- `.agent-policy/rules.md` (canonical rules and autonomy model)
+- `.agent-policy/security.md` (protected paths, secrets, hooks)
+- `.agent-policy/architecture.md` (layout and where new code goes)
+- `.agent-policy/skills.md` (shared skills policy)
+- `.agent-policy/graphify.md` (Graphify usage)
+
+Inside this repository, act without asking. Ask once per task for anything
+that leaves the repository, needs the network, installs or updates software,
+or is destructive and irreversible. Dependency installation is always done by
+the repository owner. This file only references the shared policy; do not
+duplicate or override it here.

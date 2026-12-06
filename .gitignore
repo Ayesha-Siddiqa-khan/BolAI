@@ -1,0 +1,57 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+package-lock.json
+
+node_modules
+dist
+dist-ssr
+*.local
+*.local.*
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+.claude/
+
+/target/
+recording_*
+.crush/
+
+# Playwright
+playwright-report/
+test-results/
+blob-report/
+
+.direnv
+.envrc
+
+# Nix build output
+result
+
+# Python bytecode (scripts/)
+__pycache__/
+
+# AI agent / Graphify generated output (never commit)
+graphify-out/
+.graphify/
+.agent-policy/*.local.md
+
+# Local-only setup artifacts (not part of the project)
+Universal_AI_Agent_Project_Setup_With_Shared_Agent_Skills final.docx
+ChatGPT Image *.png
+graphify_git_hooks_setup_status.txt

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Project-local pre-push guard for BolAI / Handy.
+# Offline, fail-closed. Scans the commits being pushed, never fetches.
+# Enabled via: git config core.hooksPath .githooks
+# Owner may bypass with --no-verify; agents must not.
+
+set -u
+
+ZERO=0000000000000000000000000000000000000000
+
+fail() {
+    printf '\n[pre-push] BLOCKED: %s\n' "$1" >&2
+    printf '[pre-push] Resolve the issue instead of bypassing the hook.\n' >&2
+    exit 1
+}
+
+secret_names='(^|/)(\.env|\.env\.(local|dev|development|prod|production|test|staging|secret|secrets))$|(^|/)([^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json|secrets\.(json|ya?ml|toml))$'
+secret_patterns='AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-(proj|ant)-[A-Za-z0-9_-]{32,}|sk-[A-Za-z0-9]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # Deleting a remote ref needs no content scan.
+    if [ "$local_sha" = "$ZERO" ]; then
+        continue
+    fi
+
+    if [ "$remote_sha" = "$ZERO" ]; then
+        # New remote branch: commits not present in any local remote-tracking ref.
+        range="$local_sha --not --remotes"
+    else
+        range="$remote_sha..$local_sha"
+    fi
+
+    # shellcheck disable=SC2086
+    files=$(git log --name-only --pretty=format: $range 2>/dev/null | sed '/^$/d' | sort -u)
+    if [ -z "$files" ]; then
+        continue
+    fi
+
+    if printf '%s\n' "$files" | grep -Eqi "$secret_names"; then
+        fail "outgoing commits contain a secret-like file"
+    fi
+
+    if printf '%s\n' "$files" | grep -Eqi '(^|/)graphify-out/'; then
+        fail "outgoing commits contain generated graphify-out/ files"
+    fi
+
+    # Scan added lines across the whole outgoing range (ignores binary diffs).
+    # shellcheck disable=SC2086
+    added=$(git log -p --no-color $range 2>/dev/null | grep -E '^\+' | grep -Ev '^\+\+\+')
+    if printf '%s\n' "$added" | grep -Eqi "$secret_patterns"; then
+        fail "possible secret token in outgoing commits ($local_ref -> $remote_ref)"
+    fi
+done
+
+exit 0

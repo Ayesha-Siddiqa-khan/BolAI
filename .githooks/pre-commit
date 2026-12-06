@@ -1,0 +1,67 @@
+#!/bin/sh
+# Project-local pre-commit guard for BolAI / Handy.
+# Offline, fail-closed, no software installed. Checks staged content only.
+# Enabled via: git config core.hooksPath .githooks
+# Owner may bypass with --no-verify; agents must not.
+
+set -u
+
+fail() {
+    printf '\n[pre-commit] BLOCKED: %s\n' "$1" >&2
+    printf '[pre-commit] Resolve the issue instead of bypassing the hook.\n' >&2
+    exit 1
+}
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+# 1) Secret-like file names.
+secret_names='(^|/)(\.env|\.env\.(local|dev|development|prod|production|test|staging|secret|secrets))$|(^|/)([^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json|secrets\.(json|ya?ml|toml))$'
+if printf '%s\n' "$staged" | grep -Eqi "$secret_names"; then
+    fail "staged file looks like a secret or credential file"
+fi
+
+# 2) Graphify output is generated and must stay ignored.
+if printf '%s\n' "$staged" | grep -Eqi '(^|/)graphify-out/'; then
+    fail "graphify-out/ is generated output and must not be committed"
+fi
+
+# 3) Symlinks in the index must not point outside the repository.
+symlinks=$(git diff --cached --raw --diff-filter=ACMR | awk '$2 ~ /^120000$/ { sub(/^[^\t]*\t/, ""); print }')
+if [ -n "$symlinks" ]; then
+    old_ifs=$IFS
+    IFS='
+'
+    for path in $symlinks; do
+        target=$(git cat-file -p ":$path" 2>/dev/null || true)
+        case "$target" in
+            /*|\\*|[A-Za-z]:*|../*|*/../*)
+                IFS=$old_ifs
+                fail "symlink '$path' points outside the repository: $target"
+                ;;
+        esac
+    done
+    IFS=$old_ifs
+fi
+
+# 4) Secret-like patterns in added lines.
+added=$(git diff --cached -U0 --no-color --diff-filter=ACMR | grep -E '^\+' | grep -Ev '^\+\+\+')
+secret_patterns='AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-(proj|ant)-[A-Za-z0-9_-]{32,}|sk-[A-Za-z0-9]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+if printf '%s\n' "$added" | grep -Eqi "$secret_patterns"; then
+    fail "possible secret token in staged changes"
+fi
+
+# 5) Reject very large staged blobs (models, archives, dumps).
+large_files=$(git diff --cached --name-only --diff-filter=ACMR | while IFS= read -r f; do
+    size=$(git cat-file -s ":$f" 2>/dev/null || printf '0')
+    if [ "${size:-0}" -gt 5242880 ] 2>/dev/null; then
+        printf '%s (%s bytes)\n' "$f" "$size"
+    fi
+done)
+if [ -n "$large_files" ]; then
+    fail "staged file exceeds 5 MB: $large_files"
+fi
+
+exit 0
