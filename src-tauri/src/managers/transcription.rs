@@ -1015,6 +1015,20 @@ impl TranscriptionManager {
             });
         }
 
+        // BOL AI: a selected library model is decoded by the external worker.
+        if crate::registry::external::is_active(&self.app_handle) {
+            let text = crate::registry::external::transcribe(&self.app_handle, &audio)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            info!(
+                "Library transcription finished in {:.2}s",
+                started.elapsed().as_secs_f64()
+            );
+            return Ok(Transcription {
+                text,
+                language: None,
+            });
+        }
+
         let outcome = match live {
             Some(outcome) => outcome,
             None => self.decode_batch(audio)?,

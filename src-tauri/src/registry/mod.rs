@@ -14,7 +14,11 @@
 
 pub mod compat;
 pub mod discover;
+pub mod external;
+pub mod pyenv;
 pub mod store;
+pub mod tts;
+pub mod worker;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -44,6 +48,12 @@ pub enum Format {
     PyTorch,
     /// Cactus `.cact` packages (no runtime shipped).
     Cactus,
+    /// Compressed `.bark` checkpoints (need their own loader; no worker yet).
+    Bark,
+    /// Kaldi / Vosk model folders (`am/final.mdl`, `graph/`, `conf/`).
+    Kaldi,
+    /// Fermion `.fsq` packages (need the `fermion-research` package; no worker yet).
+    Fermion,
     Unknown,
 }
 
@@ -105,6 +115,9 @@ pub struct RegistryModel {
     pub missing_files: Vec<String>,
     /// Set when a real inference has succeeded (user-run test only).
     pub verified: bool,
+    /// Languages the model card declares (lower-case codes); empty when unknown.
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

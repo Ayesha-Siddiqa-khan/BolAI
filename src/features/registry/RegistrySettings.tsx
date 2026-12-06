@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { commands, type RegistrySnapshot } from "@/bindings";
 import { SettingsGroup } from "@/components/ui/SettingsGroup";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,8 @@ export const RegistrySettings: React.FC = () => {
   const [snap, setSnap] = useState<RegistrySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [speaking, setSpeaking] = useState(false);
 
   const refresh = useCallback(async () => {
     const r = await commands.registrySnapshot();
@@ -44,6 +46,50 @@ export const RegistrySettings: React.FC = () => {
     const r = await commands.registryApproveRuntime(runtimeId, picked);
     if (r.status === "ok") setSnap(r.data);
     else setError(r.error);
+  };
+
+  // One step: find ready Python environments, show them, approve on one yes.
+  const setupDetected = async () => {
+    setError(null);
+    const d = await commands.registryDetectRuntimes();
+    if (d.status !== "ok") {
+      setError(d.error);
+      return;
+    }
+    const todo = d.data.filter((x) => x.candidate);
+    if (todo.length === 0) {
+      setError(
+        d.data.some((x) => x.approved)
+          ? t("registry.runtimes.alreadySetUp")
+          : t("registry.runtimes.nothingDetected"),
+      );
+      return;
+    }
+    const list = todo.map((x) => `${x.name}\n${x.candidate}`).join("\n\n");
+    const yes = await ask(`${t("registry.runtimes.setupBody")}\n\n${list}`, {
+      title: t("registry.runtimes.setupTitle"),
+      kind: "warning",
+    });
+    if (!yes) return;
+    const r = await commands.registryApproveDetected();
+    if (r.status === "ok") setSnap(r.data);
+    else setError(r.error);
+  };
+
+  const ttsModels =
+    snap?.models.filter(
+      (m) =>
+        m.model.task === "text_to_speech" &&
+        m.model.architecture === "omnivoice" &&
+        m.model.format === "safetensors",
+    ) ?? [];
+
+  const speak = async (modelId: string) => {
+    setSpeaking(true);
+    setError(null);
+    const r = await commands.registrySpeak(modelId, text, null);
+    if (r.status !== "ok") setError(r.error);
+    setSpeaking(false);
   };
 
   return (
@@ -77,11 +123,42 @@ export const RegistrySettings: React.FC = () => {
         </div>
       </SettingsGroup>
 
+      {ttsModels.length > 0 && (
+        <SettingsGroup title={t("registry.tts.title")}>
+          <div className="p-4 space-y-3">
+            <p className="text-sm text-ink-3">{t("registry.tts.description")}</p>
+            <textarea
+              className="w-full rounded-md border border-line bg-transparent p-2 text-sm"
+              rows={3}
+              dir="auto"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+            {ttsModels.map((m) => (
+              <Button
+                key={m.model.id}
+                variant="secondary"
+                size="md"
+                disabled={speaking || text.trim() === ""}
+                onClick={() => speak(m.model.id)}
+              >
+                {speaking
+                  ? t("registry.tts.speaking")
+                  : t("registry.tts.speak", { name: m.model.name })}
+              </Button>
+            ))}
+          </div>
+        </SettingsGroup>
+      )}
+
       <SettingsGroup title={t("registry.runtimes.title")}>
         <div className="p-4 space-y-3">
           <p className="text-sm text-ink-3">
             {t("registry.runtimes.description")}
           </p>
+          <Button variant="primary" size="md" onClick={setupDetected}>
+            {t("registry.runtimes.setup")}
+          </Button>
           <ul className="space-y-2">
             {snap?.runtimes.map((r) => (
               <li

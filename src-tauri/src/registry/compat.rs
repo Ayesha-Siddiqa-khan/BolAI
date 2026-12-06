@@ -46,6 +46,46 @@ pub fn builtin_runtimes() -> Vec<RegistryRuntime> {
             formats: vec![Format::CTranslate2],
             tasks: vec![Task::SpeechRecognition, Task::Translation],
         },
+        RegistryRuntime {
+            id: "external-python-omnivoice".into(),
+            name: "Python + OmniVoice (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Safetensors],
+            tasks: vec![Task::TextToSpeech],
+        },
+        RegistryRuntime {
+            id: "external-python-onnx-asr".into(),
+            name: "Python + onnx-asr (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Onnx],
+            tasks: vec![Task::SpeechRecognition],
+        },
+        RegistryRuntime {
+            id: "external-python-fermion".into(),
+            name: "Python + Fermion Research (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Fermion],
+            tasks: vec![Task::SpeechRecognition],
+        },
+        RegistryRuntime {
+            id: "external-python-vosk".into(),
+            name: "Python + Vosk (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Kaldi],
+            tasks: vec![Task::SpeechRecognition],
+        },
     ]
 }
 
@@ -83,10 +123,15 @@ pub fn model_status(m: &RegistryModel, runtimes: &[RegistryRuntime]) -> (ModelSt
     if !m.missing_files.is_empty() {
         return (ModelStatus::IncompletePackage, vec![]);
     }
-    if matches!(
-        m.format,
-        Format::PyTorch | Format::Safetensors | Format::Cactus
-    ) {
+    // OmniVoice text-to-speech checkpoints are the one Safetensors family a worker runs.
+    let omnivoice_tts =
+        m.task == Task::TextToSpeech && m.architecture.as_deref() == Some("omnivoice");
+    if !omnivoice_tts
+        && matches!(
+            m.format,
+            Format::PyTorch | Format::Safetensors | Format::Cactus | Format::Bark
+        )
+    {
         // No bundled path runs raw framework checkpoints.
         return (ModelStatus::UnsupportedOnThisProfile, vec![]);
     }
@@ -132,6 +177,7 @@ mod tests {
             notes: vec![],
             missing_files: vec![],
             verified: false,
+            languages: vec![],
         }
     }
 

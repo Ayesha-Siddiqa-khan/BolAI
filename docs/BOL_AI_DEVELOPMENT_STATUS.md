@@ -72,3 +72,54 @@ Deliberately left unchanged:
 - transcribe-cpp initialised with two devices (Vulkan0, CPU); Whisper large-v3 Q8_0 loaded; Silero VAD, microphone, shortcuts initialised; a 1.4 s recording started a transcription. **The transcription result and paste were not shown in the log, so dictation end to end is still unverified.**
 - Autostart warning in dev is expected (not an installed build).
 - Not yet checked by eye: the BOL AI window, logo, tray icon, "Library" page, `bindings.ts` regeneration.
+
+## Library speech-recognition path (2026-12-07) — compiled, NOT run
+Built: `resources/bolai_asr_worker.py` (bundled worker, JSON lines over stdin/stdout, `python -I -u`, offline, no remote code), `registry/worker.rs` (protocol, process handling), `registry/external.rs` (selection and dispatch), setting `selected_library_model`, commands `registry_select_library_model` / `registry_clear_library_model`, hooks in `actions.rs` and `TranscriptionManager::complete`, a "From your library" list on the Models page and a footer label.
+- `cargo check --no-default-features`: **passes** (the dev build's feature set; the default-feature build still fails in CMake in the assistant's shell).
+- Protocol and registry tests (29) pass in an isolated scratch crate. `external.rs` and the dispatch hooks have no automated test.
+- **Never executed:** the worker script has not been run, `faster_whisper` has not been imported, and no audio has been decoded.
+- `faster-whisper-large-v3` is OpenAI's Whisper large-v3 converted to CTranslate2: the same model as the built-in Whisper Large v3 (graded D for Urdu in the UI). It proves the pipeline; it will not improve Urdu. Urdu-specific ONNX models sit in the hidden `.hf-cache` folder, which Library skips.
+- Skipped on this path: live streaming, language-detection model, custom-word correction, Chinese-script conversion.
+- `bindings.ts` hand-edits (AppSettings field, two commands) are replaced when the app next runs in debug.
+- Built-in selection still shows its tick on the Models page while a library model is active.
+
+### First dictation attempt (user-run) and fix
+The first library dictation failed with "worker exited unexpectedly": the bundled worker script had not been copied into the dev resource folder, so Python could not open it. The script is now compiled into the app (`include_str!`) and written to a content-addressed temp file at start. Setup is now one step: "Use for dictation" looks for a Python in the library whose site-packages has `faster_whisper` (directory listing only), shows that exact path in one confirmation dialog, then records its path and hash and selects the model. Compiles (`cargo check --no-default-features`); lint, `tsc` and translation check pass; `pyenv` tests pass in the scratch crate. The worker itself has still not run successfully.
+
+## ONNX dictation, OmniVoice text-to-speech and runtime auto-detection
+
+Status: **built and compiled; not yet run.** Nothing here may be called supported until a real inference succeeds on the owner's machine.
+
+- **ONNX transducer dictation** (e.g. `parakeet-v2-int8`): new `sherpa_transducer` backend in `resources/bolai_asr_worker.py`, chosen by `external::backend_for` from format, task and architecture (`onnx-transducer`) only. Needs a Python that already has `sherpa_onnx`.
+- **OmniVoice text-to-speech**: `resources/bolai_tts_worker.py`, `registry/tts.rs`, command `registry_speak`, and a "Text to speech" card on My Models. Runtime slot `external-python-omnivoice`. Audio is played by the existing output-device code. Text is limited to 2,000 characters.
+- **Model cards**: `discover::task_from_front_matter` reads `pipeline_tag` when the file layout does not decide the task.
+- **Runtime auto-detection**: `registry_detect_runtimes` lists ready Python environments found in the library roots (directory listings only). `registry_approve_detected` approves them after one confirmation that shows every path; path and SHA-256 are recorded and re-checked on each start. Nothing is approved silently.
+- **Not done**: Shruti (Cactus engine not installed; Hindi/English only), `indic-transcribe-core-onnx` (custom Canary-style pipeline), GGUF text models, OCR.
+- **Verification**: `cargo check --no-default-features`, `tsc`, ESLint and the translation check pass. No inference has been run. New strings are English in all locales.
+
+## Hidden caches, Bark, Vosk and onnx-asr models
+
+Status: **listed and compiled; nothing has been run.**
+
+- **Hugging Face caches**: `.hf-cache/hub/models--*/snapshots/*` is now scanned. Links are followed only when they stay inside the cache. Zero-byte weight files mark a model "Incomplete package" (this is how the empty `udgamlabs/Shruti-ONNX` and IndicConformer downloads are reported).
+- **Wrapper folders**: a folder with a `models/` sub-folder is looked into one level (for example `transcribe/models/underdog-bark-3.0`).
+- **Underdog Bark 3.0** (`.bark`, a compressed Parakeet TDT, speech recognition, English): listed from its header (read as data). **No worker**: it needs `bark_loader.py` from the model folder, which BOL AI does not run. Weights are **CC BY-NC 4.0 (non-commercial)**; the NOTICE also requires attribution to NVIDIA and Moondream (CC BY 4.0). Review before any commercial use.
+- **Vosk small English** (Kaldi layout): listed as `kaldi`, with a `vosk` worker backend and runtime slot `external-python-vosk`. No `vosk` Python package was found in any environment, so it stays "Runtime missing" until the owner installs it.
+- **indicconformer-urdu-onnx** (NeMo Conformer CTC, Urdu, MIT): complete package. New `onnx_asr` worker backend and runtime slot `external-python-onnx-asr`; `onnx_asr` and `onnxruntime` exist in `models/.venv`. Untested.
+
+## Automatic model picking by language, and Phonon-2.5 English
+
+Status: **built and compiled; not run.**
+
+- **Auto-pick** (`library_auto_pick` setting, checkbox on the Models page): on each dictation, when a specific language is selected, `external::pick_for_language` chooses the best usable library speech model. Usable means a worker exists, its Python is approved and the package is complete. A model qualifies when its model card lists the language (fewer listed languages rank first), or when it is a CTranslate2 Whisper-family checkpoint (assumed multilingual; an English-only `.en` checkpoint would be mis-picked for other languages). Models with no declared language and no multilingual family are never picked automatically. If nothing fits, or the language is "auto", the manual choice or the built-in model applies.
+- **Phonon-2.5 English** (`.fsq`, Fermion Research, English, CC BY 4.0): listed as `fermion`, speech recognition from its model card. **No worker**: it needs the `fermion-research` Python package, which is not installed in any environment found. Its card also states Apple-silicon and CPU support; neither was tested. Attribution to NVIDIA (base model) is required by CC BY 4.0.
+
+## Fermion Research runtime and Phonon-2.5 English
+
+Status: **registered and compiled; no inference run yet, so the model stays "Compatible – testing required".**
+
+- **Runtime**: `fermion-research` 0.2.15 was installed by the owner in `models/phonon-runtime` (Python 3.11.15). Runtime slot `external-python-fermion` ("Python + Fermion Research"); detection looks for the `fermion` package. Approval is path + SHA-256, re-checked on every start.
+- **Compatibility, from files only** (nothing executed): the model's `config.json` asks for `fermion-research >= 0.2.13` (0.2.15 is installed); the package ships the Windows x64 `.fsq` decoder and CPU engine libraries; both model archives match the SHA-256 values in `config.json`.
+- **Loading mechanism**: the package's own `fetch.unpack_any` rebuilds the `.fsq` (every record and file hash-checked) into BOL AI's `model-cache/fermion/` folder, then `backends.load` runs the CPU engine over that directory. The model folder is never written to. The unpacked copy (about 170 MB, derived locally, nothing downloaded) is reused on later starts.
+- **Offline and CPU**: the worker sets `FERMION_DEVICE=cpu` and `HF_HUB_OFFLINE=1` before importing the package. This has not been proven offline-clean by a real run.
+- **Next**: dictate once with Phonon-2.5 English; only a successful transcription may change its status.

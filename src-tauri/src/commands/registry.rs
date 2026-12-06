@@ -11,7 +11,16 @@ fn snapshot(r: &registry::Registry) -> RegistrySnapshot {
             .models
             .iter()
             .map(|m| {
-                let (status, runtime_ids) = compat::model_status(m, &r.runtimes);
+                let (mut status, mut runtime_ids) = compat::model_status(m, &r.runtimes);
+                // "Compatible" must mean a worker exists, not just that a runtime
+                // slot covers the format.
+                if status == registry::ModelStatus::CompatibleTestingRequired
+                    && registry::external::backend_for(m).is_none()
+                    && !registry::tts::supported(m)
+                {
+                    status = registry::ModelStatus::RuntimeMissing;
+                    runtime_ids = vec![];
+                }
                 ModelView {
                     model: m.clone(),
                     status,
@@ -76,4 +85,89 @@ pub async fn registry_approve_runtime(
     })
     .await
     .map_err(|e| format!("approve task panicked: {e}"))?
+}
+
+/// Use a library model for dictation (validates; runs nothing).
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_select_library_model(
+    app: AppHandle,
+    model_id: String,
+    approve_python: Option<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        crate::registry::external::select(&app, &model_id, approve_python.as_deref())
+    })
+    .await
+    .map_err(|e| format!("select task panicked: {e}"))?
+}
+
+/// Whether using this model needs a Python approved, and a candidate found in
+/// the library (directory listing only; nothing is run).
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_propose_python(
+    app: AppHandle,
+    model_id: String,
+) -> Result<crate::registry::external::PythonProposal, String> {
+    tokio::task::spawn_blocking(move || crate::registry::external::propose_python(&app, &model_id))
+        .await
+        .map_err(|e| format!("propose task panicked: {e}"))?
+}
+
+/// Python environments in the library that are ready for each runtime slot
+/// (directory listings only; nothing is run or approved).
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_detect_runtimes(
+    app: AppHandle,
+) -> Result<Vec<crate::registry::external::DetectedRuntime>, String> {
+    tokio::task::spawn_blocking(move || crate::registry::external::detect_runtimes(&app))
+        .await
+        .map_err(|e| format!("detect task panicked: {e}"))?
+}
+
+/// Approve every detected interpreter after the user confirmed the list.
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_approve_detected(app: AppHandle) -> Result<RegistrySnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::registry::external::approve_detected(&app)?;
+        let path = store::file_path(&app)?;
+        Ok(snapshot(&store::load(&path)))
+    })
+    .await
+    .map_err(|e| format!("approve task panicked: {e}"))?
+}
+
+/// Speak text with a library text-to-speech model and play it.
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_speak(
+    app: AppHandle,
+    model_id: String,
+    text: String,
+    language: Option<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        crate::registry::tts::speak(&app, &model_id, &text, language.as_deref())
+    })
+    .await
+    .map_err(|e| format!("speak task panicked: {e}"))?
+}
+
+/// Turn automatic, language-based model picking on or off.
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_set_auto_pick(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::registry::external::set_auto_pick(&app, enabled);
+    Ok(())
+}
+
+/// Return to the built-in model selection.
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_clear_library_model(app: AppHandle) -> Result<(), String> {
+    crate::registry::external::clear(&app);
+    Ok(())
 }

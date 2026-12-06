@@ -437,6 +437,14 @@ pub struct AppSettings {
     pub whats_new_last_seen_version: String,
     #[serde(default = "default_model")]
     pub selected_model: String,
+    /// BOL AI: id of a model from the user's library that dictation uses instead
+    /// of `selected_model`. `None` means the built-in selection applies.
+    #[serde(default)]
+    pub selected_library_model: Option<String>,
+    /// BOL AI: pick the best usable library speech model for the selected
+    /// language on every dictation. Falls back to the built-in model.
+    #[serde(default)]
+    pub library_auto_pick: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default = "default_always_on_microphone")]
@@ -1022,6 +1030,8 @@ pub fn get_default_settings() -> AppSettings {
         show_whats_new_on_update: default_show_whats_new_on_update(),
         whats_new_last_seen_version: default_whats_new_last_seen_version(),
         selected_model: "".to_string(),
+        selected_library_model: None,
+        library_auto_pick: false,
         onboarding_completed: false,
         always_on_microphone: false,
         spoken_languages: Vec::new(),

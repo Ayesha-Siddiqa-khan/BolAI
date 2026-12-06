@@ -120,6 +120,7 @@ mod tests {
             notes: vec![],
             missing_files: vec![],
             verified: false,
+            languages: vec![],
         };
         let mut r = Registry::default();
         r.models = vec![mk("a", "/lib/a"), mk("b", "/lib/b"), mk("c", "/other/c")];

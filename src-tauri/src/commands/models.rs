@@ -177,6 +177,7 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
     // when it reacts to events emitted by load_model.
     let mut settings = settings;
     settings.selected_model = model_id.to_string();
+    settings.selected_library_model = None; // a built-in pick replaces a library pick
 
     write_settings(app, settings);
 

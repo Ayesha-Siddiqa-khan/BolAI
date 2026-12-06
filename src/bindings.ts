@@ -828,6 +828,85 @@ async registryApproveRuntime(runtimeId: string, executable: string) : Promise<Re
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Use a library model for dictation (validates; runs nothing).
+ */
+async registrySelectLibraryModel(modelId: string, approvePython: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_select_library_model", { modelId, approvePython }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether using this model needs a Python approved, and a candidate found in
+ * the library (directory listing only; nothing is run).
+ */
+async registryProposePython(modelId: string) : Promise<Result<PythonProposal, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_propose_python", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Return to the built-in model selection.
+ */
+async registryClearLibraryModel() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_clear_library_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Python environments in the library that are ready for each runtime slot
+ * (directory listings only; nothing is run or approved).
+ */
+async registryDetectRuntimes() : Promise<Result<DetectedRuntime[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_detect_runtimes") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Approve every detected interpreter after the user confirmed the list.
+ */
+async registryApproveDetected() : Promise<Result<RegistrySnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_approve_detected") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Speak text with a library text-to-speech model and play it.
+ */
+async registrySpeak(modelId: string, text: string, language: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_speak", { modelId, text, language }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Turn automatic, language-based model picking on or off.
+ */
+async registrySetAutoPick(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_set_auto_pick", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async updateMicrophoneMode(alwaysOn: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_microphone_mode", { alwaysOn }) };
@@ -1144,7 +1223,17 @@ hold_threshold_ms?: number; audio_feedback?: boolean; audio_feedback_volume?: nu
  * upgrading from before this key existed are blanked by the migration so they
  * see the current release's notes — see `apply_settings_migrations`.
  */
-whats_new_last_seen_version?: string; selected_model?: string; onboarding_completed?: boolean; always_on_microphone?: boolean; selected_microphone?: string | null; 
+whats_new_last_seen_version?: string; selected_model?: string; 
+/**
+ * BOL AI: id of a model from the user's library that dictation uses instead
+ * of `selected_model`. `None` means the built-in selection applies.
+ */
+selected_library_model?: string | null; 
+/**
+ * BOL AI: pick the best usable library speech model for the selected
+ * language on every dictation. Falls back to the built-in model.
+ */
+library_auto_pick?: boolean; onboarding_completed?: boolean; always_on_microphone?: boolean; selected_microphone?: string | null; 
 /**
  * Which input channel to use on the selected microphone device.
  * None means "average all channels" (original behavior).
@@ -1236,13 +1325,37 @@ export type ChineseScript =
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
 /**
+ * A Python environment found in the library for a runtime slot.
+ */
+export type DetectedRuntime = { runtime_id: string; name: string; 
+/**
+ * Interpreter that already has the needed package, if one was found.
+ */
+candidate: string | null; 
+/**
+ * True when an approval for this slot is already valid.
+ */
+approved: boolean }
+/**
  * On-disk weight/packaging format, detected from files present.
  */
 export type Format = "gguf" | "onnx" | "c_translate_2" | "safetensors" | "py_torch" | 
 /**
  * Cactus `.cact` packages (no runtime shipped).
  */
-"cactus" | "unknown"
+"cactus" | 
+/**
+ * Compressed `.bark` checkpoints (need their own loader; no worker yet).
+ */
+"bark" | 
+/**
+ * Kaldi / Vosk model folders (`am/final.mdl`, `graph/`, `conf/`).
+ */
+"kaldi" | 
+/**
+ * Fermion `.fsq` packages (need the `fermion-research` package; no worker yet).
+ */
+"fermion" | "unknown"
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1437,6 +1550,18 @@ export type PostProcessApiFormat =
 "anthropic"
 export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean; api_format?: PostProcessApiFormat }
 /**
+ * What the user must confirm before a model can be used.
+ */
+export type PythonProposal = { 
+/**
+ * True when no approved interpreter exists for this model yet.
+ */
+needs_approval: boolean; 
+/**
+ * A Python found in the library that already has the needed package.
+ */
+candidate: string | null }
+/**
  * Recording phase events for windows that follow along (onboarding's Try it).
  */
 export type RecordingPhase = 
@@ -1483,7 +1608,11 @@ missing_files: string[];
 /**
  * Set when a real inference has succeeded (user-run test only).
  */
-verified: boolean }
+verified: boolean; 
+/**
+ * Languages the model card declares (lower-case codes); empty when unknown.
+ */
+languages?: string[] }
 export type RegistryRuntime = { id: string; name: string; kind: RuntimeKind; 
 /**
  * Absolute path to an approved executable/environment, if external.

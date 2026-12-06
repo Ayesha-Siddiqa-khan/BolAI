@@ -88,6 +88,11 @@ fn play_sound_blocking(app: &AppHandle, path: &Path) {
     }
 }
 
+/// Play a WAV file on the selected output device and wait until it ends.
+pub fn play_file_blocking(app: &AppHandle, path: &Path) -> Result<(), String> {
+    play_sound_at_path(app, path).map_err(|e| e.to_string())
+}
+
 fn play_sound_at_path(app: &AppHandle, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let settings = settings::get_settings(app);
     let volume = settings.audio_feedback_volume;

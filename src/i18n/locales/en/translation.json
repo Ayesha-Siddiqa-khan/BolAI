@@ -20,7 +20,7 @@
     "history": "History",
     "debug": "Debug",
     "about": "About",
-    "library": "Library"
+    "library": "My Models"
   },
   "onboarding": {
     "customModelDescription": "Not officially supported",
@@ -993,15 +993,20 @@
   },
   "registry": {
     "library": {
-      "title": "Model library",
+      "title": "My models folder",
       "description": "Point BOL AI at a folder of models. It lists what it finds and never copies, moves or runs anything inside it.",
-      "addFolder": "Add library folder",
+      "addFolder": "Add models folder",
       "empty": "No models found yet."
     },
     "runtimes": {
       "title": "Runtimes",
       "description": "Runtimes run models. External runtimes need your explicit approval and are re-checked by hash before use.",
-      "approve": "Approve executable"
+      "approve": "Approve executable",
+      "setup": "Set up detected runtimes",
+      "setupTitle": "Approve these Python environments?",
+      "setupBody": "BOL AI will be allowed to start these Python programs to run your models. They are checked by hash before every use. Nothing in your model folder is changed.",
+      "nothingDetected": "No ready Python environment was found in your models folder.",
+      "alreadySetUp": "Runtimes are already set up. Nothing new was found to approve."
     },
     "format": {
       "gguf": "GGUF",
@@ -1011,7 +1016,10 @@
       "unknown": "Unknown",
       "c_translate_2": "CTranslate2",
       "cactus": "Cactus",
-      "c_translate2": "CTranslate2"
+      "c_translate2": "CTranslate2",
+      "bark": "Bark (compressed)",
+      "kaldi": "Kaldi (Vosk)",
+      "fermion": "Fermion (compressed)"
     },
     "modelStatus": {
       "compatible_testing_required": "Compatible – testing required",
@@ -1039,6 +1047,28 @@
       "text_to_speech": "Text to speech",
       "ocr": "OCR",
       "unknown": "Task unknown"
+    },
+    "models": {
+      "title": "My models",
+      "description": "Speech models from the folder you added. Using one replaces the built-in model for dictation; built-in models are not touched and your files are never changed.",
+      "use": "Use for dictation",
+      "active": "In use",
+      "stop": "Use built-in model",
+      "noWorker": "No worker for this format yet.",
+      "empty": "No speech models found. Add your models folder under My Models.",
+      "footer": "My model: {{name}}",
+      "confirmTitle": "Allow BOL AI to run this Python?",
+      "confirmBody": "To decode speech with this model, BOL AI will run:\n\n{{path}}\n\nIt runs offline, with BOL AI's own script only, and your model files are never changed.",
+      "pickPython": "Choose the Python that has faster-whisper installed",
+      "autoPick": "Pick the model automatically by language",
+      "autoPickHint": "Uses the best ready model from My Models for the language you chose in General. If none fits, the built-in model is used.",
+      "footerAuto": "My models: automatic"
+    },
+    "tts": {
+      "title": "Text to speech",
+      "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
+      "speak": "Speak with {{name}}",
+      "speaking": "Speaking…"
     }
   }
 }
