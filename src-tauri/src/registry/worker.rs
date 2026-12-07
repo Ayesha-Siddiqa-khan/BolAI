@@ -69,7 +69,31 @@ pub struct WorkerProcess {
 
 impl WorkerProcess {
     pub fn spawn(python: &Path, script: &Path, cwd: &Path) -> Result<Self, String> {
+        Self::spawn_with_env(python, script, cwd, &[])
+    }
+
+    /// [`Self::spawn`] with extra environment variables.
+    pub fn spawn_with_env(
+        python: &Path,
+        script: &Path,
+        cwd: &Path,
+        env: &[(&str, OsString)],
+    ) -> Result<Self, String> {
         let mut cmd = Command::new(python);
+        // With a private environment, inherited cache locations must not leak in.
+        if !env.is_empty() {
+            for (name, _) in std::env::vars_os() {
+                let upper = name.to_string_lossy().to_uppercase();
+                if upper.starts_with("HF_")
+                    || upper.starts_with("HUGGINGFACE_")
+                    || ["TRANSFORMERS_CACHE", "TORCH_HOME", "XDG_CACHE_HOME"]
+                        .contains(&upper.as_str())
+                {
+                    cmd.env_remove(&name);
+                }
+            }
+        }
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         cmd.args(build_args(script))
             .current_dir(cwd)
             .env("HF_HUB_OFFLINE", "1")

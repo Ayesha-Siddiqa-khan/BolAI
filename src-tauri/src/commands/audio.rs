@@ -407,3 +407,59 @@ pub async fn change_airpods_mode_setting(app: AppHandle, enabled: bool) -> Resul
     write_settings(&app, settings);
     Ok(())
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_computer_audio(
+    app: AppHandle,
+    type_into_apps: bool,
+    file: Option<String>,
+) -> Result<(), String> {
+    let file = file.map(text_file).transpose()?;
+    tokio::task::spawn_blocking(move || crate::computer_audio::start(app, type_into_apps, file))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn stop_computer_audio() {
+    crate::computer_audio::stop();
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn is_computer_audio_running() -> bool {
+    crate::computer_audio::is_running()
+}
+
+/// Transcribe an audio or video file; the text arrives as `computer-audio`
+/// events.
+#[tauri::command]
+#[specta::specta]
+pub async fn transcribe_media_file(app: AppHandle, path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        crate::computer_audio::transcribe_file(&app, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Could not read the file: {e}"))?
+}
+
+/// Only plain text files are ever written for the page.
+fn text_file(path: String) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(path);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+    {
+        Ok(path)
+    } else {
+        Err("Choose a .txt file".into())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_text_file(path: String, text: String) -> Result<(), String> {
+    std::fs::write(text_file(path)?, text).map_err(|e| e.to_string())
+}

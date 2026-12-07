@@ -62,6 +62,43 @@ pub async fn download_model(
     result
 }
 
+/// Licence, sizes and paths of a model BOL AI installs itself.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_managed_model_details(
+    app_handle: AppHandle,
+    model_id: String,
+) -> Result<crate::managed::ManagedModelDetails, String> {
+    tokio::task::spawn_blocking(move || crate::managed::details(&app_handle, &model_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn accept_model_licence(app_handle: AppHandle, model_id: String) -> Result<(), String> {
+    crate::managed::accept_licence(&app_handle, &model_id)
+}
+
+/// Where managed models and runtimes are kept; `None` restores the default.
+/// Existing files are not moved.
+#[tauri::command]
+#[specta::specta]
+pub fn set_managed_storage_dir(app_handle: AppHandle, path: Option<String>) -> Result<(), String> {
+    if let Some(p) = &path {
+        if !std::path::Path::new(p).is_dir() {
+            return Err("Choose an existing folder".into());
+        }
+    }
+    let mut settings = get_settings(&app_handle);
+    settings.managed_storage_dir = path;
+    write_settings(&app_handle, settings);
+    app_handle
+        .state::<Arc<ModelManager>>()
+        .rescan_local_models()
+        .map_err(|e| e.to_string())
+}
+
 /// Whether the language detector is on disk.
 #[tauri::command]
 #[specta::specta]
@@ -168,6 +205,34 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
     if !model_info.is_downloaded {
         return Err(format!("Model not downloaded: {}", model_id));
     }
+
+    // A model BOL AI runs itself: it replaces the bundled engine's model, and
+    // its worker loads it on the first dictation.
+    if matches!(
+        model_info.source,
+        crate::managers::model::ModelSource::Managed
+    ) {
+        transcription_manager
+            .unload_model()
+            .map_err(|e| e.to_string())?;
+        let mut settings = get_settings(app);
+        settings.selected_model = model_id.to_string();
+        settings.selected_library_model = None;
+        write_settings(app, settings);
+        let _ = app.emit(
+            "model-state-changed",
+            ModelStateEvent {
+                event_type: "selection_changed".to_string(),
+                model_id: Some(model_id.to_string()),
+                model_name: Some(model_info.name.clone()),
+                error: None,
+            },
+        );
+        return Ok(());
+    }
+
+    // Leaving a worker-run model: free its memory now.
+    crate::registry::external::release_worker();
 
     let settings = get_settings(app);
     let unload_timeout = settings.model_unload_timeout;

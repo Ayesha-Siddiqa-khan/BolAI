@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod download;
+mod managed_install;
 
 use download::{
     HttpDownloadOutcome, RateMeter, DOWNLOAD_STALL_TIMEOUT, PROGRESS_THROTTLE, PROGRESS_TICK,
@@ -39,6 +40,9 @@ pub enum ModelSource {
     /// Already present on disk — a user-provided custom model, or one discovered
     /// in a shared cache. Nothing to download.
     Local,
+    /// Downloaded and run by BOL AI with its own inference engine; see
+    /// [`crate::managed`].
+    Managed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1063,6 +1067,8 @@ impl ModelManager {
         // find. Additive — see `seed_catalog_models`.
         Self::seed_catalog_models(&mut available_models);
 
+        Self::seed_managed_models(&mut available_models);
+
         // Auto-discover custom transcribe-cpp models (.bin / .gguf) in the models directory
         if let Err(e) = Self::discover_custom_transcribe_models(&models_dir, &mut available_models)
         {
@@ -1311,6 +1317,35 @@ impl ModelManager {
         Ok(())
     }
 
+    /// The models BOL AI installs itself, offered like any catalogue entry.
+    fn seed_managed_models(models: &mut HashMap<String, ModelInfo>) {
+        for spec in crate::managed::MODELS {
+            models.insert(
+                spec.id.to_string(),
+                ModelInfo {
+                    id: spec.id.to_string(),
+                    name: spec.name.to_string(),
+                    description: spec.description.to_string(),
+                    filename: spec.id.to_string(),
+                    source: ModelSource::Managed,
+                    size_mb: spec.weight_bytes() / 1_000_000,
+                    is_downloaded: false,
+                    is_downloading: false,
+                    partial_size: 0,
+                    accuracy_score: 0.0,
+                    speed_score: 0.0,
+                    supports_translation: false,
+                    is_recommended: false,
+                    supported_languages: vec!["en".to_string()],
+                    supports_language_selection: false,
+                    is_custom: false,
+                    supports_streaming: false,
+                    supports_language_detection: false,
+                },
+            );
+        }
+    }
+
     fn update_download_status(&self) -> Result<()> {
         // Snapshot in-flight download ids before taking the registry lock (the
         // two locks are never nested) so a mid-download entry is never dropped.
@@ -1320,6 +1355,11 @@ impl ModelManager {
         let mut vanished_models: Vec<String> = Vec::new();
 
         for model in models.values_mut() {
+            if matches!(model.source, ModelSource::Managed) {
+                model.is_downloaded = crate::managed::is_installed(&self.app_handle, &model.id);
+                model.is_downloading = downloading_ids.contains(&model.id);
+                continue;
+            }
             if let ModelSource::HuggingFace { repo_id, revision } = &model.source {
                 // A models-dir copy counts too: mirror-fallback downloads land
                 // there, and it makes manual drop-ins of catalog files work.
@@ -2270,6 +2310,10 @@ impl ModelManager {
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
 
+        if matches!(model_info.source, ModelSource::Managed) {
+            return self.download_managed(model_id).await;
+        }
+
         let (url, expected_sha256) = match &model_info.source {
             ModelSource::Url { url, sha256 } => (url.clone(), sha256.clone()),
             ModelSource::HuggingFace { repo_id, revision } => {
@@ -2277,7 +2321,7 @@ impl ModelManager {
                     .download_hf_model(&model_info, repo_id.clone(), revision.clone())
                     .await;
             }
-            ModelSource::Local => {
+            ModelSource::Local | ModelSource::Managed => {
                 return Err(anyhow::anyhow!("No download source for model"));
             }
         };
@@ -2380,6 +2424,18 @@ impl ModelManager {
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
 
         debug!("ModelManager: Found model info: {:?}", model_info);
+
+        if matches!(model_info.source, ModelSource::Managed) {
+            let _turn = managed_install::INSTALLING.try_lock().map_err(|_| {
+                anyhow::anyhow!("Wait for the current installation to finish or cancel it")
+            })?;
+            crate::registry::external::release_worker();
+            let base = crate::managed::base_dir(&self.app_handle).map_err(anyhow::Error::msg)?;
+            crate::managed::remove(&base, model_id)?;
+            self.update_download_status()?;
+            let _ = self.app_handle.emit("model-deleted", model_id);
+            return Ok(());
+        }
 
         if let ModelSource::HuggingFace { repo_id, revision } = &model_info.source {
             // Only this entry's own file, every cached copy of it. Other

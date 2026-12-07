@@ -14,7 +14,7 @@ import { ModelRow } from "./ModelRow";
 import { Legend } from "./Legend";
 import { useModelEntries } from "./modelEntries";
 import LibraryModels from "@/features/registry/LibraryModels";
-import { RecommendedEnglish } from "@/features/registry/RecommendedEnglish";
+import { LicenceDialog, ManagedExtras, ManagedFooter } from "./managedModels";
 
 /** Past this many models on disk, the rest fold under "Show N more". */
 const YOURS_LIMIT = 5;
@@ -85,8 +85,16 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     </button>
   );
 
+  const managed: TableSection = {
+    key: "managed",
+    label: t("managedModels.section"),
+    rows: searching ? keep(lists.managed) : lists.managed,
+    after: <ManagedFooter ids={lists.managed.map((e) => e.id)} />,
+  };
+
   const sections: TableSection[] = searching
     ? [
+        managed,
         {
           key: "yours",
           label: t("settings.models.sections.yours"),
@@ -110,6 +118,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
         },
       ]
     : [
+        managed,
         {
           key: "yours",
           label: (
@@ -156,8 +165,6 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
       <div className="mx-[12px] mb-[16px] flex-none empty:hidden">
         <RetiredModelsNotice />
       </div>
-      <RecommendedEnglish />
-      <LibraryModels />
       <ModelTable
         grading={facts}
         filters={filters}
@@ -166,20 +173,33 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
         sections={sections.filter(
           (s) => s.rows.length || (s.key === "yours" && !searching),
         )}
-        renderRow={(e) => <ModelRow key={e.id} entry={e} />}
+        renderRow={(e) => (
+          <React.Fragment key={e.id}>
+            <ModelRow entry={e} />
+            {lists.managed.some((m) => m.id === e.id) && (
+              <ManagedExtras id={e.id} />
+            )}
+          </React.Fragment>
+        )}
         actionsHead={<Legend tier={facts.tier} />}
         footer={
-          !searching &&
-          lists.untested.length > 0 && (
-            <Note>
-              {t("settings.models.untestedHidden", {
-                count: lists.untested.length,
-              })}
-            </Note>
+          !searching && (
+            <>
+              {lists.untested.length > 0 && (
+                <Note>
+                  {t("settings.models.untestedHidden", {
+                    count: lists.untested.length,
+                  })}
+                </Note>
+              )}
+              {/* Inside the list's scroll area, so it never squeezes it. */}
+              <LibraryModels />
+            </>
           )
         }
         thinEdge
       />
+      <LicenceDialog />
     </div>
   );
 };

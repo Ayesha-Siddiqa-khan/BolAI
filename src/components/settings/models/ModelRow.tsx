@@ -25,6 +25,10 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
   const percent = useModelStore(
     (s) => s.downloadProgress[entry.id]?.percentage ?? 0,
   );
+  // Its progress has a strip of its own under the row.
+  const managed = useModelStore(
+    (s) => s.models.find((m) => m.id === entry.id)?.source === "Managed",
+  );
   const [asking, setAsking] = useState(false);
   // Pressed while locked: this row says why nothing happened.
   const [told, setTold] = useState(false);
@@ -79,6 +83,8 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
     </span>
   ) : (locked && on) || (told && inert) ? (
     t("modelSelector.lockedWhileTranscribing")
+  ) : download && managed ? (
+    entry.description
   ) : place === "loading" ? (
     t("settings.models.loading")
   ) : place === "downloading" && target && !locked ? (

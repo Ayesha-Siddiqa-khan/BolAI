@@ -151,8 +151,6 @@ below has yet been exercised in the running application.
   active library model instead of the built-in one.
 - **Status:** a library model becomes "Verified" after it transcribes text on this
   computer; a change to its files or runtime executable revokes this (`validated.json`).
-- **Models:** "Recommended lightweight English models" (Phonon 2.5 English, Underdog
-  Bark 3.0 Clean). Offered only when the files are already in My Models.
 - **About:** links to the BOL AI repository; Handy's MIT attribution moved to
   Acknowledgements.
 - New strings are in English in every locale and still need translation.
@@ -163,21 +161,31 @@ CC BY 4.0. BOL AI must not bundle or commercially distribute it without written
 permission (license@conway.tech). Phonon 2.5 English states CC BY 4.0 weights and
 Apache-2.0 code. The upstream pages have not been re-checked online.
 
-### Managed installation: design, not implemented
-1. A pinned manifest per model: repository revision, file list, sizes, SHA-256.
-2. Download through the existing resumable, hash-checked downloader
-   (`managers/model/download.rs`).
-3. One private runtime under app data: a relocatable CPython plus a locked wheel list
-   with hashes, shared where versions agree. No system Python, PATH or elevation.
-4. Disk preflight (target and temporary drive), staged folder, atomic rename, cleanup
-   on failure or cancel.
-5. Load, then transcribe a bundled sample, before the model is marked ready.
-6. Bark also needs the Parakeet configuration files (about 1.2 MB). Today the worker
-   finds them in a neighbouring folder on the development computer; a production
-   install must fetch them.
+### Managed installation: implemented, not yet run end to end
+No model or runtime has been downloaded by this code. Do not describe it as working
+until the owner's fresh-install test passes.
 
-Blocked on: network approval (revisions, hashes, licences, runtime sizes), a decision
-on shipping a Python runtime and on the Bark licence, and a clean-machine test.
+- **Catalogue:** Phonon 2.5 English and Underdog Bark 3.0 Clean are catalogue rows with
+  the usual download, cancel, select and remove controls. The earlier placeholder panel
+  is gone and the original catalogue is unchanged.
+- **Licence:** shown before each download and acknowledged explicitly; the backend
+  refuses a download without a record (`model-licences.json`: revision, licence, time).
+  Upstream licence files were re-checked online: Bark is CC BY-NC 4.0.
+- **Files:** commit-pinned Hugging Face URLs, size and SHA-256 checked (`src/managed.rs`).
+- **Runtime:** one shared environment built by a pinned `uv` 0.13.8, CPython 3.11.15 and
+  a hash-locked wheel list (`resources/managed/requirements-win64.lock`). Windows x64 only.
+- **Storage:** `%LOCALAPPDATA%\com.bolai.desktop` (or a chosen folder) with `models`,
+  `runtimes`, `model-cache` and `downloads`. No system Python, outside virtual
+  environment or existing Hugging Face cache is used, and a load is refused if the
+  worker reports a path outside this folder.
+- **Folders:** a "Remove folder" button makes BOL AI forget a models folder without
+  deleting anything.
+
+Unverified risks: the shared runtime uses torch 2.15.0, while Bark was last tried by
+hand with 2.8.0; installation is validated on one second of silence, which a backend
+might reject; runtime progress and size are estimates until installed; licences of
+transitive Python packages were not each reviewed. History re-transcription does not
+use managed or library models.
 
 ### Pending
 History search, filters, export and per-entry model or processing time; My Models
@@ -186,3 +194,83 @@ limits; further Advanced settings; colour and layout refinement; production pack
 The updater still names Handy's release page for portable installs
 (`src/components/update-checker/portableInstaller.ts`) and must be changed or disabled
 before any release.
+
+## Computer Audio page (built, not yet run)
+Transcribes what the computer is playing (loopback of the default output device) or an
+audio or video file with the selected model, into an editable text box; optionally also
+typed into another app or appended to a `.txt` file. Unit tests cover the phrase
+cutting only. Capture, typing and file transcription have not been tried in the
+running application. English first; Urdu is planned for the next phase.
+
+## Developer shared runtime (tested 7 December 2026)
+
+For the owner's development computer only. Public builds are unchanged: they never use
+it and install their own models and runtime ("Managed installation" above).
+
+- Interpreter: `F:\AI-Runtime\shared-env\Scripts\python.exe` (CPython 3.11.15, torch
+  2.15.0+cpu, transformers 5.26.0, onnxruntime 1.32.0). Package list:
+  `F:\AI-Runtimeackups\shared-ai-runtime-v1.txt`. Nothing was installed for the test.
+- Model weights stay in the existing library folder; none were copied.
+- To use it: My Models, add the library folder, then "Approve executable" for the
+  Fermion Research, Bark loader and onnx-asr runtimes and choose the interpreter above.
+  Do not use "Set up detected runtimes", which finds the old environments instead.
+
+### Results
+Each worker ran offline (network calls blocked; none attempted), CPU only, on an
+i7-7700K. Clips are **synthetic speech** (Windows voices for English, OmniVoice base
+samples for Urdu: 25 s and 56 s), so error rates are indicative, not real-world accuracy.
+
+| Model | Word error | Speed (x real time) | Peak memory | Shared vs old |
+|---|---|---|---|---|
+| Phonon 2.5 English | 4.1% (number formatting only) | 5.7-8.6 | 0.86 GB | same text |
+| Underdog Bark 3.0 Clean | 0.0% | 1.4-2.6 | 5.1 GB | same error rate |
+| IndicConformer Urdu | 5.2% | 3.9-4.6 | 0.29 GB | same error rate |
+| Shruti Urdu (ONNX, 4-bit) | 14.3% | 7.3-7.5 | 0.64 GB | same error rate |
+| Indic-Transcribe Core | fails | - | 3.7 GB | fails on both |
+
+Speed differences between runtimes changed sign when the run order was reversed.
+
+### Compatibility and remaining work
+- **Indic-Transcribe Core:** the local `encoder_fp32.onnx` accepts only 160 mel frames
+  (1.6 s); longer input fails with a broadcast error. This is the export, not the
+  runtime. It needs a corrected encoder from the publisher or a re-export.
+- **Shruti:** runs through the `shruti-onnx` package, but BOL AI has no Shruti worker
+  yet. The Cactus `.cact` copy was not tested (no `cactus` package).
+- **Bark:** the Parakeet processor files are found in
+  `transcribe/models/underdog-bark-3.0/hf`; keep that folder.
+- **Storage:** after approval, `phonon-runtime` (1.0 GB), `bark-runtime` (3.7 GB) and
+  `.venv` (0.3 GB) could be removed, about 4.9 GB; the shared runtime uses 1.1 GB.
+  Check first that no other project uses them. Nothing has been removed.
+- Not covered by the shared runtime: faster-whisper, sherpa-onnx, Vosk, OmniVoice and
+  translation environments.
+
+## Indic-Transcribe Core: what is known (7 December 2026)
+
+- The local package is not the one its model card describes. `metadata/manifest.json`
+  lists `model/encoder.onnx` (INT8, 1,121,847,999 bytes, SHA-256 `d25b1a9f…`),
+  which is absent. The folder holds `encoder_fp32.onnx` instead, which is in
+  neither the manifest nor the checksum list. `decoder.onnx` matches its checksum.
+- `encoder_fp32.onnx` accepted only 160 mel frames in testing. That is a fault of
+  this re-export, not evidence about the published model.
+- The listed encoder is publicly available, ungated, from
+  `adidsh/indic-transcribe-core-int8-onnx` (size and SHA-256 match). Not downloaded.
+- The original `bodhan-ai/indic-transcribe-core` code is gated behind its licence
+  form, so its feature extraction and long-audio chunking are **not verified**.
+  The worker's pre-processing therefore remains unconfirmed.
+
+## Testing with your own voice
+
+`scripts/asr-eval/evaluate.py` scores each model on the same recordings, offline:
+word and character error rate, load time, latency, speed against real time, CPU
+share, peak memory and, for mixed speech, English words written in Latin script.
+
+1. In BOL AI, dictate the six sentences of one set from
+   `scripts/asr-eval/sentences.json`, in order, one recording each.
+2. Run, with the recordings folder opened from BOL AI's History page:
+
+       <python> -I scripts/asr-eval/evaluate.py --models <library folder> --recordings <folder> --set en
+
+3. Repeat with `--set ur` and `--set mixed`.
+
+Shruti is scored only after its worker is added. Timings are meaningful only on an
+otherwise idle computer.

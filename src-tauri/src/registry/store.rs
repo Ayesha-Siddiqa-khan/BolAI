@@ -71,6 +71,23 @@ pub fn prune_under_root(r: &mut Registry, root: &Path, found: &[RegistryModel]) 
         .retain(|m| !Path::new(&m.path).starts_with(root) || found.iter().any(|f| f.id == m.id));
 }
 
+/// Forget a library folder: its listed models and any runtime approved from
+/// inside it. Nothing on disk is touched. Models also under another folder stay.
+pub fn remove_root(r: &mut Registry, root: &str) {
+    r.roots.retain(|x| x != root);
+    let gone = |p: &str| {
+        let p = Path::new(p);
+        p.starts_with(root) && !r.roots.iter().any(|other| p.starts_with(other))
+    };
+    r.models.retain(|m| !gone(&m.path));
+    for rt in &mut r.runtimes {
+        if rt.executable.as_deref().is_some_and(gone) {
+            rt.executable = None;
+            rt.approved_sha256 = None;
+        }
+    }
+}
+
 pub fn sha256_file(p: &Path) -> Result<String, String> {
     let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
@@ -130,6 +147,16 @@ mod tests {
         prune_under_root(&mut r, Path::new("/lib"), &found);
         let ids: Vec<_> = r.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "c"]);
+    }
+
+    #[test]
+    fn removing_a_folder_forgets_only_what_is_under_it() {
+        let mut r = Registry::default();
+        r.roots = vec!["/lib".into(), "/other".into()];
+        r.runtimes[0].executable = Some("/lib/venv/python".into());
+        remove_root(&mut r, "/lib");
+        assert_eq!(r.roots, vec!["/other".to_string()]);
+        assert!(r.runtimes[0].executable.is_none());
     }
 
     #[test]

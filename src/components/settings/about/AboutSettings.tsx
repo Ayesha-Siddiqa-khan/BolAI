@@ -10,6 +10,7 @@ import { AppLanguageSelector } from "../AppLanguageSelector";
 import { ShowWhatsNewOnUpdate } from "../ShowWhatsNewOnUpdate";
 import { ThemeSelector } from "../ThemeSelector";
 import { LogDirectory } from "../debug";
+import { ModelLicences } from "../models/managedModels";
 
 export const AboutSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -65,34 +66,8 @@ export const AboutSettings: React.FC = () => {
         <LogDirectory grouped={true} />
       </SettingsGroup>
 
-      <SettingsGroup title={t("settings.about.acknowledgments.title")}>
-        <SettingContainer
-          title={t("settings.about.acknowledgments.handy.title")}
-          description={t("settings.about.acknowledgments.handy.description")}
-          grouped={true}
-          layout="stacked"
-        >
-          <div className="text-sm text-ink-3">
-            {t("settings.about.acknowledgments.handy.details")}
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => openUrl("https://github.com/cjpais/Handy")}
-          >
-            {t("settings.about.acknowledgments.handy.button")}
-          </Button>
-        </SettingContainer>
-        <SettingContainer
-          title={t("settings.about.acknowledgments.ggml.title")}
-          description={t("settings.about.acknowledgments.ggml.description")}
-          grouped={true}
-          layout="stacked"
-        >
-          <div className="text-sm text-ink-3">
-            {t("settings.about.acknowledgments.ggml.details")}
-          </div>
-        </SettingContainer>
+      <SettingsGroup title={t("managedModels.aboutTitle")}>
+        <ModelLicences />
       </SettingsGroup>
     </div>
   );

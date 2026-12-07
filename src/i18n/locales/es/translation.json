@@ -20,7 +20,8 @@
     "history": "Historial",
     "debug": "Depuración",
     "about": "Acerca de",
-    "library": "My Models"
+    "library": "My Models",
+    "computerAudio": "Computer Audio"
   },
   "onboarding": {
     "customModelDescription": "Sin soporte oficial",
@@ -896,20 +897,6 @@
         "title": "Source code",
         "description": "BOL AI (بول اے آئی): private, offline voice typing",
         "button": "View BOL AI on GitHub"
-      },
-      "acknowledgments": {
-        "title": "Reconocimientos",
-        "ggml": {
-          "title": "ggml",
-          "description": "Biblioteca de tensores de alto rendimiento para inferencia de aprendizaje automático en el dispositivo",
-          "details": "El habla a texto local de BOL AI está construido sobre transcribe.cpp y ggml. Gracias al increíble trabajo de Georgi Gerganov y colaboradores."
-        },
-        "handy": {
-          "title": "Handy",
-          "description": "The open-source project BOL AI is built from",
-          "details": "MIT Licence. Copyright (c) 2025 CJ Pais.",
-          "button": "View Handy on GitHub"
-        }
       }
     },
     "activeModel": {
@@ -1024,7 +1011,10 @@
       "title": "My models folder",
       "description": "Point BOL AI at a folder of models. It lists what it finds and never copies, moves or runs anything inside it.",
       "addFolder": "Add models folder",
-      "empty": "No models found yet."
+      "empty": "No models found yet.",
+      "remove": "Remove folder",
+      "removeTitle": "Remove this folder from BOL AI?",
+      "removeBody": "BOL AI will stop listing the models in this folder. No files are deleted."
     },
     "runtimes": {
       "title": "Runtimes",
@@ -1097,17 +1087,59 @@
       "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
       "speak": "Speak with {{name}}",
       "speaking": "Speaking…"
-    },
-    "recommended": {
-      "title": "Recommended lightweight English models",
-      "note": "In-app download is not available yet. These appear as ready to use once their folder is added in My Models. Sizes and error rates are the publishers' figures.",
-      "weights": "Model weights",
-      "engine": "Engine",
-      "licence": "Licence",
-      "benchmark": "Published accuracy",
-      "status": "On this computer",
-      "notFound": "Not found in My Models",
-      "card": "Model page"
     }
+  },
+  "managedModels": {
+    "section": "Recommended lightweight English models",
+    "aboutTitle": "Model Licences and Third-Party Acknowledgements",
+    "acceptAndDownload": "Accept and download",
+    "acknowledge": "I have read the licence and will use this model only as it permits.",
+    "fullLicence": "View the full licence",
+    "licence": "Model licence",
+    "permittedUse": "Permitted use",
+    "weights": "Model files",
+    "runtime": "Runtime",
+    "runtimeEstimate": "Runtime (estimate)",
+    "freeSpace": "Free disk space",
+    "modelPath": "Model folder",
+    "runtimePath": "Runtime executable",
+    "diskUse": "Disk space used",
+    "status": "Status",
+    "notInstalled": "Not installed",
+    "installing": "Installing",
+    "checking": "Checking",
+    "installed": "Installed, not yet tried with speech",
+    "verified": "Verified with speech",
+    "modelProgress": "Model download",
+    "runtimeProgress": "Runtime install (estimate)",
+    "details": "{{name}}: size, location and licence",
+    "changeFolder": "Change storage folder",
+    "defaultFolder": "Use default folder",
+    "componentsNote": "Main components, downloaded from their publishers when you install a model; the full pinned list is in requirements-win64.lock. They are not part of the BOL AI installer, and their licences are separate from the licence of the BOL AI source code.",
+    "removeFiles": "Remove downloaded files",
+    "runtimeLicence": "Runtime licence",
+    "folderNote": "New downloads go to the chosen folder. Models already downloaded are not moved.",
+    "speed": "Speed: {{value}} MB/s",
+    "elapsed": "Time elapsed: {{time}}",
+    "storageTitle": "Model storage",
+    "currentFolder": "Current folder:"
+  },
+  "computerAudio": {
+    "title": "Computer Audio",
+    "description": "Turn a video, call or any sound your computer plays into text, or transcribe an audio or video file. It uses your selected speech model, on this computer. Everything you hear is captured, including notifications.",
+    "start": "Start listening",
+    "stop": "Stop",
+    "chooseFile": "Choose audio or video file",
+    "typeIntoApps": "Also type the text into the app where my cursor is. Switching windows moves the text there too.",
+    "writeToFile": "Also write to a text file",
+    "noFile": "Stop writing to this file",
+    "listening": "Listening. Phrases waiting: {{count}}",
+    "readingFile": "Transcribing the file. Parts left: {{count}}",
+    "finishing": "Finishing. Phrases waiting: {{count}}",
+    "placeholder": "The transcript appears here. You can edit it.",
+    "copy": "Copy",
+    "save": "Save as text file",
+    "clear": "Clear",
+    "model": "Speech model: {{name}} (change it on the Models page)"
   }
 }

@@ -9,6 +9,7 @@ mod chinese_script;
 pub mod cli;
 mod clipboard;
 mod commands;
+mod computer_audio;
 mod continuous;
 pub mod engine_supervisor;
 mod helpers;
@@ -16,6 +17,7 @@ mod input;
 mod language_detection;
 mod languages;
 mod llm_client;
+mod managed;
 mod managers;
 mod memory;
 mod notices;
@@ -791,6 +793,7 @@ pub fn run(cli_args: CliArgs) {
             commands::models::rescan_local_models,
             commands::registry::registry_snapshot,
             commands::registry::registry_scan_root,
+            commands::registry::registry_remove_root,
             commands::registry::registry_approve_runtime,
             commands::registry::registry_select_library_model,
             commands::registry::registry_propose_python,
@@ -826,10 +829,18 @@ pub fn run(cli_args: CliArgs) {
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,
             commands::history::clear_history,
+            commands::models::get_managed_model_details,
+            commands::models::accept_model_licence,
+            commands::models::set_managed_storage_dir,
             commands::history::get_recording_duration,
             commands::history::retry_history_entry_transcription,
             commands::history::cancel_history_entry_transcription,
             commands::history::transcribe_file,
+            commands::audio::start_computer_audio,
+            commands::audio::stop_computer_audio,
+            commands::audio::is_computer_audio_running,
+            commands::audio::transcribe_media_file,
+            commands::audio::save_text_file,
             commands::history::update_history_limit,
             commands::history::update_recording_retention_period,
             helpers::clamshell::is_laptop,

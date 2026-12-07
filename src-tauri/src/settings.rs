@@ -419,6 +419,9 @@ pub struct AppSettings {
     /// pasted as soon as it is finished. Needs the voice-activity filter on.
     #[serde(default)]
     pub continuous_dictation: bool,
+    /// Folder for the models BOL AI installs itself; `None` is the default.
+    #[serde(default)]
+    pub managed_storage_dir: Option<String>,
     #[serde(default)]
     pub audio_feedback: bool,
     #[serde(default = "default_audio_feedback_volume")]
@@ -1026,6 +1029,7 @@ pub fn get_default_settings() -> AppSettings {
         shortcut_activation: ShortcutActivation::default(),
         hold_threshold_ms: default_hold_threshold_ms(),
         continuous_dictation: false,
+        managed_storage_dir: None,
         audio_feedback: false,
         audio_feedback_volume: default_audio_feedback_volume(),
         sound_theme: default_sound_theme(),

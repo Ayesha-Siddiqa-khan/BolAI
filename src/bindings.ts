@@ -826,6 +826,17 @@ async registryScanRoot(root: string) : Promise<Result<RegistrySnapshot, string>>
 }
 },
 /**
+ * Stop listing a library folder. Its files are left exactly as they are.
+ */
+async registryRemoveRoot(root: string) : Promise<Result<RegistrySnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("registry_remove_root", { root }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Explicit user approval of an external executable for a runtime slot.
  */
 async registryApproveRuntime(runtimeId: string, executable: string) : Promise<Result<RegistrySnapshot, string>> {
@@ -1108,6 +1119,37 @@ async clearHistory(keepSaved: boolean) : Promise<Result<ClearHistoryResult, stri
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Licence, sizes and paths of a model BOL AI installs itself.
+ */
+async getManagedModelDetails(modelId: string) : Promise<Result<ManagedModelDetails, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_managed_model_details", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async acceptModelLicence(modelId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("accept_model_licence", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Where managed models and runtimes are kept; `None` restores the default.
+ * Existing files are not moved.
+ */
+async setManagedStorageDir(path: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_managed_storage_dir", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getRecordingDuration(fileName: string) : Promise<number | null> {
     return await TAURI_INVOKE("get_recording_duration", { fileName });
 },
@@ -1133,6 +1175,40 @@ async cancelHistoryEntryTranscription(id: number) : Promise<void> {
 async transcribeFile(path: string) : Promise<Result<HistoryEntry, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("transcribe_file", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startComputerAudio(typeIntoApps: boolean, file: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_computer_audio", { typeIntoApps, file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async stopComputerAudio() : Promise<void> {
+    await TAURI_INVOKE("stop_computer_audio");
+},
+async isComputerAudioRunning() : Promise<boolean> {
+    return await TAURI_INVOKE("is_computer_audio_running");
+},
+/**
+ * Transcribe an audio or video file; the text arrives as `computer-audio`
+ * events.
+ */
+async transcribeMediaFile(path: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("transcribe_media_file", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveTextFile(path: string, text: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_text_file", { path, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1244,7 +1320,11 @@ hold_threshold_ms?: number;
  * Hands-free: a locked session is cut at each pause, so every phrase is
  * pasted as soon as it is finished. Needs the voice-activity filter on.
  */
-continuous_dictation?: boolean; audio_feedback?: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; show_whats_new_on_update?: boolean; 
+continuous_dictation?: boolean; 
+/**
+ * Folder for the models BOL AI installs itself; `None` is the default.
+ */
+managed_storage_dir?: string | null; audio_feedback?: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; show_whats_new_on_update?: boolean; 
 /**
  * The app version whose What's New the user has already seen. Fresh installs
  * default to the current version (nothing is "new" to them). Existing users
@@ -1491,6 +1571,22 @@ export type LanguageStatus =
  */
 { kind: "auto_unavailable"; language: string; reason: AutoUnavailableReason }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+/**
+ * What the Models page shows before and after installing.
+ */
+export type ManagedModelDetails = { id: string; name: string; licence: string; runtime_licence: string; permitted_use: string; licence_url: string; licence_accepted: boolean; installed: boolean; 
+/**
+ * Dictation has produced text with this installation.
+ */
+verified: boolean; 
+/**
+ * Model folder plus the shared runtime, measured.
+ */
+installed_bytes: number; weight_bytes: number; runtime_bytes: number; 
+/**
+ * True when `runtime_bytes` is measured rather than estimated.
+ */
+runtime_measured: boolean; free_bytes: number | null; model_path: string; runtime_path: string }
 export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 /**
@@ -1516,7 +1612,12 @@ sha256: string | null } } |
  * Already present on disk — a user-provided custom model, or one discovered
  * in a shared cache. Nothing to download.
  */
-"Local"
+"Local" | 
+/**
+ * Downloaded and run by BOL AI with its own inference engine; see
+ * [`crate::managed`].
+ */
+"Managed"
 export type ModelStatus = "compatible_testing_required" | "runtime_missing" | "incomplete_package" | "unsupported_on_this_profile" | "architecture_unverified" | "not_a_model" | 
 /**
  * Only set after a recorded successful inference.

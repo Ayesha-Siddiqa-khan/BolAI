@@ -1,5 +1,5 @@
 //! Runs a library speech-recognition model through BOL AI's bundled external
-//! worker. NOT COMPILED yet and never run against a real model.
+//! worker. Also runs the models in [`crate::managed`] with their own installed runtime.
 //!
 //! Selection is a separate setting (`selected_library_model`) so Handy's own
 //! model selection, loading and deletion paths are untouched. The library
@@ -11,8 +11,10 @@
 //! post-processing and paste.
 
 use super::{store, worker, Format, RegistryModel, Task};
+use crate::managed;
 use crate::settings::{get_settings, write_settings};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -152,17 +154,133 @@ pub fn pick_for_language(reg: &super::Registry, lang: &str) -> Option<RegistryMo
     best.map(|(_, m)| m.clone())
 }
 
-/// The library model dictation uses right now, if any. With auto-pick on and a
-/// specific language chosen, it is the best match for that language (or none,
-/// so the built-in model runs). Otherwise it is the model picked by hand.
+/// The model the external worker runs for dictation right now, if any. With
+/// auto-pick on and a specific language chosen, it is the best library match
+/// for that language, else whatever the Models page has selected. Otherwise it
+/// is the library model picked by hand, else a selected managed model.
 pub fn selected(app: &AppHandle) -> Option<RegistryModel> {
     let s = get_settings(app);
-    let reg = load_registry(app).ok()?;
     if s.library_auto_pick && !s.selected_language.is_empty() && s.selected_language != "auto" {
-        return pick_for_language(&reg, &s.selected_language);
+        return load_registry(app)
+            .ok()
+            .and_then(|reg| pick_for_language(&reg, &s.selected_language))
+            .or_else(|| managed_selected(app, &s.selected_model));
     }
-    let id = s.selected_library_model?;
-    reg.models.into_iter().find(|m| m.id == id)
+    match s.selected_library_model {
+        Some(id) => load_registry(app)
+            .ok()?
+            .models
+            .into_iter()
+            .find(|m| m.id == id),
+        None => managed_selected(app, &s.selected_model),
+    }
+}
+
+/// A managed model, described the way the worker routing expects. Returned even
+/// when its files are missing, so dictation reports that instead of falling
+/// through to the bundled engine.
+fn managed_selected(app: &AppHandle, id: &str) -> Option<RegistryModel> {
+    let spec = managed::model(id)?;
+    let base = managed::base_dir(app).ok()?;
+    Some(RegistryModel {
+        id: spec.id.to_string(),
+        name: spec.name.to_string(),
+        path: managed::model_dir(&base, spec.id)
+            .to_string_lossy()
+            .to_string(),
+        task: Task::SpeechRecognition,
+        format: if spec.backend == "bark" {
+            Format::Bark
+        } else {
+            Format::Fermion
+        },
+        size_bytes: spec.weight_bytes() as f64,
+        licence: Some(spec.licence.to_string()),
+        architecture: None,
+        notes: vec![],
+        missing_files: vec![],
+        verified: false,
+        languages: vec!["en".to_string()],
+    })
+}
+
+/// Environment that keeps every cache a managed worker touches in app storage.
+fn managed_env(base: &Path) -> [(&'static str, OsString); 2] {
+    let hf = base.join("model-cache").join("huggingface");
+    [
+        ("HF_HUB_CACHE", hf.join("hub").into_os_string()),
+        ("HF_HOME", hf.into_os_string()),
+    ]
+}
+
+fn load_request(backend: &str, model_path: &str, cache_dir: Option<PathBuf>) -> serde_json::Value {
+    serde_json::json!({
+        "backend": backend,
+        "model_path": model_path,
+        "device": "auto",
+        // Where backends may keep unpacked copies; never the model folder.
+        "cache_dir": cache_dir.map(|p| p.to_string_lossy().to_string()),
+    })
+}
+
+/// Refuse a managed model that was loaded using anything outside app storage:
+/// the interpreter, its base Python, or any model file.
+fn ensure_inside(base: &Path, loaded: &serde_json::Value) -> Result<(), String> {
+    let root = std::fs::canonicalize(base).map_err(|e| e.to_string())?;
+    let paths = loaded
+        .get("paths")
+        .and_then(|p| p.as_array())
+        .filter(|p| p.len() > 2)
+        .ok_or("The worker did not report which files it used")?;
+    for path in paths {
+        let path = path.as_str().unwrap_or_default();
+        if !std::fs::canonicalize(path).is_ok_and(|p| p.starts_with(&root)) {
+            return Err(format!("The model used a path outside app storage: {path}"));
+        }
+        log::info!("Managed worker uses {path}");
+    }
+    Ok(())
+}
+
+/// Load a freshly installed model and run it once on a second of silence.
+/// Proves the files and runtime work together, not recognition quality.
+pub fn validate_managed(
+    spec: &managed::ManagedModel,
+    base: &Path,
+    python: &Path,
+) -> Result<(), String> {
+    release_worker();
+    let script = write_worker_script()?;
+    let mut proc = worker::WorkerProcess::spawn_with_env(
+        python,
+        &script,
+        &std::env::temp_dir(),
+        &managed_env(base),
+    )?;
+    let model_path = managed::model_dir(base, spec.id);
+    let loaded = proc.call(
+        "load",
+        load_request(
+            spec.backend,
+            &model_path.to_string_lossy(),
+            Some(managed::model_dir(base, spec.id).join("cache")),
+        ),
+        LOAD_TIMEOUT,
+    )?;
+    ensure_inside(base, &loaded)?;
+    let audio = std::env::temp_dir().join(format!("bolai-check-{}.f32", std::process::id()));
+    std::fs::write(&audio, worker::f32_bytes(&[0.0; 16_000])).map_err(|e| e.to_string())?;
+    let result = proc.call(
+        "transcribe",
+        serde_json::json!({
+            "audio_path": audio.to_string_lossy(),
+            "language": "en",
+            "task": "transcribe",
+        }),
+        RUN_TIMEOUT,
+    );
+    let _ = std::fs::remove_file(&audio);
+    result.map(|_| ())
 }
 
 /// Turn automatic, language-based picking on or off.
@@ -178,7 +296,8 @@ pub fn is_active(app: &AppHandle) -> bool {
     selected(app).is_some()
 }
 
-fn drop_session() {
+/// Stop the worker, releasing its memory and any files it holds open.
+pub fn release_worker() {
     if let Ok(mut g) = SESSION.lock() {
         *g = None; // Drop kills the child process.
     }
@@ -271,7 +390,7 @@ pub fn select(app: &AppHandle, model_id: &str, approve_python: Option<&str>) -> 
             rt.name
         ));
     }
-    drop_session();
+    release_worker();
     let mut s = get_settings(app);
     s.selected_library_model = Some(model_id.to_string());
     write_settings(app, s);
@@ -353,7 +472,7 @@ pub fn approve_detected(app: &AppHandle) -> Result<Vec<String>, String> {
 
 /// Go back to the built-in model selection.
 pub fn clear(app: &AppHandle) {
-    drop_session();
+    release_worker();
     let mut s = get_settings(app);
     if s.selected_library_model.is_some() {
         s.selected_library_model = None;
@@ -374,21 +493,43 @@ pub fn worker_language(selected: &str) -> Option<String> {
 pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     let model = selected(app).ok_or("No library model selected")?;
     let (backend, runtime_id) = backend_for(&model).ok_or("No worker exists for this model")?;
-    let reg = load_registry(app)?;
-    let rt = reg
-        .runtimes
-        .iter()
-        .find(|r| r.id == runtime_id)
-        .ok_or("Runtime slot missing")?;
-    // Re-checked on every spawn: a changed executable revokes the approval.
-    if !store::approval_valid(rt) {
-        return Err(
-            "The approved Python executable changed or was removed; approve it again in Library"
-                .into(),
-        );
-    }
-    let python = PathBuf::from(rt.executable.clone().ok_or("No executable approved")?);
-    let runtime_sha = rt.approved_sha256.clone().unwrap_or_default();
+    let managed_base = match managed::model(&model.id) {
+        Some(_) => Some(managed::base_dir(app)?),
+        None => None,
+    };
+    // The interpreter is re-hashed on every use: a changed one is refused.
+    let (python, runtime_sha, cache_dir) = match &managed_base {
+        Some(base) => {
+            let record = managed::installed(base, &model.id)
+                .ok_or("This model is not installed; download it on the Models page")?;
+            let python = managed::runtime_python(base);
+            if store::sha256_file(&python)? != record.python_sha256 {
+                return Err(
+                    "The installed runtime changed; remove and download the model again".into(),
+                );
+            }
+            let cache = managed::model_dir(base, &model.id).join("cache");
+            (python, record.python_sha256, Some(cache))
+        }
+        None => {
+            let reg = load_registry(app)?;
+            let rt = reg
+                .runtimes
+                .iter()
+                .find(|r| r.id == runtime_id)
+                .ok_or("Runtime slot missing")?;
+            if !store::approval_valid(rt) {
+                return Err("The approved Python executable changed or was removed; approve it again in Library".into());
+            }
+            (
+                PathBuf::from(rt.executable.clone().ok_or("No executable approved")?),
+                rt.approved_sha256.clone().unwrap_or_default(),
+                store::file_path(app)?
+                    .parent()
+                    .map(|p| p.join("model-cache")),
+            )
+        }
+    };
     let script = write_worker_script()?;
     let settings = get_settings(app);
 
@@ -399,20 +540,26 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     };
     if need_new {
         *guard = None;
-        let mut proc = worker::WorkerProcess::spawn(&python, &script, &std::env::temp_dir())?;
-        proc.call(
+        let env = managed_base.as_deref().map(managed_env);
+        log::info!(
+            "Starting speech worker: model {} runtime {}",
+            model.path,
+            python.display()
+        );
+        let mut proc = worker::WorkerProcess::spawn_with_env(
+            &python,
+            &script,
+            &std::env::temp_dir(),
+            env.as_ref().map_or(&[], |e| &e[..]),
+        )?;
+        let loaded = proc.call(
             "load",
-            serde_json::json!({
-                "backend": backend,
-                "model_path": model.path,
-                "device": "auto",
-                // Where backends may keep unpacked copies; never the model folder.
-                "cache_dir": store::file_path(app)?
-                    .parent()
-                    .map(|p| p.join("model-cache").to_string_lossy().to_string()),
-            }),
+            load_request(backend, &model.path, cache_dir),
             LOAD_TIMEOUT,
         )?;
+        if let Some(base) = &managed_base {
+            ensure_inside(base, &loaded)?;
+        }
         *guard = Some(Session {
             model_path: model.path.clone(),
             proc,
@@ -441,9 +588,12 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
             .is_some_and(|t| !t.trim().is_empty())
     });
     if spoke {
-        if let Err(e) = store::file_path(app)
-            .and_then(|p| super::validated::record(&p, &model.path, &runtime_sha))
-        {
+        let recorded = match &managed_base {
+            Some(base) => managed::mark_verified(base, &model.id),
+            None => store::file_path(app)
+                .and_then(|p| super::validated::record(&p, &model.path, &runtime_sha)),
+        };
+        if let Err(e) = recorded {
             log::warn!("Could not record the model validation: {e}");
         }
     }
@@ -477,6 +627,17 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_outside_app_storage_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside = base.path().to_string_lossy().to_string();
+        let ok = serde_json::json!({ "paths": [inside, inside, inside] });
+        assert!(ensure_inside(base.path(), &ok).is_ok());
+        let bad = serde_json::json!({ "paths": [inside, inside, outside.path()] });
+        assert!(ensure_inside(base.path(), &bad).is_err());
+    }
 
     #[test]
     fn languages_map_for_the_worker() {

@@ -14,6 +14,7 @@ import {
   toTableModel,
 } from "@/components/shared/modelTable/tableModel";
 import { suggestedLanguages } from "@/lib/utils/languageSuggestions";
+import { markInstallStart, useLicenceRequest } from "./managedModels";
 
 /** A model on the page: the table's own shape. */
 export type Entry = TableModel;
@@ -25,6 +26,8 @@ export type Facts = Grading & {
 };
 
 export interface Lists {
+  /** Installed and run by BOL AI itself; listed whether on disk or not. */
+  managed: Entry[];
   /** On disk: the one in use first, then best fit; custom and old last. */
   yours: Entry[];
   /** Curated, not on disk, hearing all your languages: the picks first. */
@@ -83,7 +86,10 @@ export const useModelEntries = () => {
     // A download stays where it was pressed until it's done.
     const onDisk = (e: Entry) => !!infoById.get(e.id)?.is_downloaded;
     const byFit = (a: Entry, b: Entry) => facts.rankOf(a) - facts.rankOf(b);
-    const yours = entries
+    const isManaged = (e: Entry) => infoById.get(e.id)?.source === "Managed";
+    const managed = entries.filter(isManaged);
+    const others = entries.filter((e) => !isManaged(e));
+    const yours = others
       .filter(onDisk)
       .sort(
         (a, b) =>
@@ -91,9 +97,10 @@ export const useModelEntries = () => {
           KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
           byFit(a, b),
       );
-    const rest = entries.filter((e) => !onDisk(e));
+    const rest = others.filter((e) => !onDisk(e));
     const curated = rest.filter((e) => e.kind === "curated").sort(byFit);
     return {
+      managed,
       yours,
       fits: curated.filter((e) => !facts.missing(e.model).length),
       partial: curated.filter((e) => facts.missing(e.model).length > 0),
@@ -180,6 +187,27 @@ export const pickModel = (id: string) => {
     void select(id);
     return;
   }
+  // Its licence is accepted first; nothing downloads before that.
+  const managed =
+    store.models.find((m) => m.id === id)?.source === "Managed" &&
+    !(id in store.downloadingModels);
+  if (managed) {
+    useLicenceRequest.setState({
+      request: {
+        id,
+        accept: () => {
+          markInstallStart(id);
+          downloadThenUse(id);
+        },
+      },
+    });
+    return;
+  }
+  downloadThenUse(id);
+};
+
+const downloadThenUse = (id: string) => {
+  const store = useModelStore.getState();
   // Locked: download it, but don't promise to switch to it.
   if (!areModelsLocked()) usePageState.setState({ target: id });
   const done =

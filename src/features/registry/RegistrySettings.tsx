@@ -40,6 +40,21 @@ export const RegistrySettings: React.FC = () => {
     setBusy(false);
   };
 
+  // Canonical Windows paths carry a "\\?\" prefix nobody needs to see.
+  const shown = (path: string) => path.replace(/^\\\\\?\\/, "");
+
+  const removeRoot = async (root: string) => {
+    const yes = await ask(
+      `${t("registry.library.removeBody")}\n\n${shown(root)}`,
+      { title: t("registry.library.removeTitle") },
+    );
+    if (!yes) return;
+    setError(null);
+    const r = await commands.registryRemoveRoot(root);
+    if (r.status === "ok") setSnap(r.data);
+    else setError(r.error);
+  };
+
   const approve = async (runtimeId: string) => {
     const picked = await open({ directory: false, multiple: false });
     if (typeof picked !== "string") return;
@@ -103,6 +118,24 @@ export const RegistrySettings: React.FC = () => {
             {t("registry.library.addFolder")}
           </Button>
           {error && <p className="text-sm text-red-500">{error}</p>}
+          {snap?.roots.map((root) => (
+            <div
+              key={root}
+              className="flex items-center justify-between gap-3 rounded-md border border-line p-2 text-sm"
+            >
+              <span className="min-w-0 break-all" dir="ltr">
+                {shown(root)}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => removeRoot(root)}
+              >
+                {t("registry.library.remove")}
+              </Button>
+            </div>
+          ))}
           {snap?.models.length === 0 && (
             <p className="text-sm text-ink-3">{t("registry.library.empty")}</p>
           )}

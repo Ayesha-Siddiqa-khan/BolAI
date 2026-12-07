@@ -1,6 +1,7 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import {
+  AudioLines,
   Cog,
   FlaskConical,
   History,
@@ -21,6 +22,7 @@ import {
   ModelsSettings,
 } from "./settings";
 import RegistrySettings from "../features/registry/RegistrySettings";
+import { ComputerAudio } from "./settings/computer-audio/ComputerAudio";
 
 export type SidebarSection = keyof typeof SECTIONS_CONFIG;
 
@@ -45,6 +47,12 @@ export const SECTIONS_CONFIG = {
     labelKey: "sidebar.general",
     icon: BolAIMark,
     component: GeneralSettings,
+    enabled: () => true,
+  },
+  computerAudio: {
+    labelKey: "sidebar.computerAudio",
+    icon: AudioLines,
+    component: ComputerAudio,
     enabled: () => true,
   },
   history: {

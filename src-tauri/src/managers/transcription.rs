@@ -544,6 +544,20 @@ impl TranscriptionManager {
             },
         );
 
+        // BOL AI's own engine loads these in its worker, on first dictation.
+        if crate::managed::model(model_id).is_some() {
+            let _ = self.app_handle.emit(
+                "model-state-changed",
+                ModelStateEvent {
+                    event_type: "loading_completed".to_string(),
+                    model_id: Some(model_id.to_string()),
+                    model_name: None,
+                    error: None,
+                },
+            );
+            return Ok(());
+        }
+
         let model_info = match self.model_manager.get_model_info(model_id) {
             Some(model_info) => model_info,
             None => {

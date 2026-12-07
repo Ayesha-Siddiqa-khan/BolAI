@@ -206,6 +206,7 @@ class FermionBackend:
             model_dir = Path(cache) / "fermion" / stem
             if not (model_dir / "model.fermion").is_file():
                 fetch.unpack_any(packed, model_dir)
+        self.files = [str(src_dir), str(model_dir)]
         pin = _catalog.SPEECH_PROFILES["five-value"]
         kind = backends.resolve("BOL AI")
         self.speech = backends.load(
@@ -286,6 +287,7 @@ class BarkBackend:
         spec = importlib.util.spec_from_file_location("bolai_bark_loader", str(loader_path))
         self.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.mod)
+        self.files = [str(loader_path), str(weights), str(cache)]
         self.model = self.mod.load_model(str(weights), device="cpu", dtype=torch.float32)
         self.device = "cpu"
 
@@ -472,7 +474,14 @@ def main():
                 if req.get("cache_dir"):
                     os.environ["BOLAI_CACHE_DIR"] = clean_path(req["cache_dir"])
                 backend = cls(clean_path(req["model_path"]), req.get("device", "auto"))
-                send({"id": rid, "ok": True, "backend": backend.name, "device": backend.device})
+                send({
+                    "id": rid,
+                    "ok": True,
+                    "backend": backend.name,
+                    "device": backend.device,
+                    # What was actually used, so BOL AI can check it.
+                    "paths": [sys.prefix, sys.base_prefix] + getattr(backend, "files", []),
+                })
             elif op == "transcribe":
                 if backend is None:
                     raise RuntimeError("model not loaded")

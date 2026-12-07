@@ -68,6 +68,30 @@ pub async fn registry_scan_root(app: AppHandle, root: String) -> Result<Registry
     .map_err(|e| format!("scan task panicked: {e}"))?
 }
 
+/// Stop listing a library folder. Its files are left exactly as they are.
+#[tauri::command]
+#[specta::specta]
+pub async fn registry_remove_root(
+    app: AppHandle,
+    root: String,
+) -> Result<RegistrySnapshot, String> {
+    let path = store::file_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let mut r = store::load(&path);
+        store::remove_root(&mut r, &root);
+        store::save(&path, &r)?;
+        let selected = crate::settings::get_settings(&app).selected_library_model;
+        if selected.is_some_and(|id| !r.models.iter().any(|m| m.id == id)) {
+            registry::external::clear(&app);
+        } else {
+            registry::external::release_worker();
+        }
+        Ok(snapshot(&r))
+    })
+    .await
+    .map_err(|e| format!("remove task panicked: {e}"))?
+}
+
 /// Explicit user approval of an external executable for a runtime slot.
 #[tauri::command]
 #[specta::specta]
