@@ -34,6 +34,7 @@ import {
 import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
+import { Dialog } from "../../ui/Dialog";
 import { copyToClipboard } from "./clipboard";
 import {
   pickAndTranscribeFiles,
@@ -135,6 +136,9 @@ export const HistorySettings: React.FC = () => {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [keepStarred, setKeepStarred] = useState(true);
+  const [clearing, setClearing] = useState(false);
 
   // Keep ref in sync for use in IntersectionObserver callback
   useEffect(() => {
@@ -215,6 +219,8 @@ export const HistorySettings: React.FC = () => {
         setEntries((prev) =>
           prev.map((e) => (e.id === payload.entry.id ? payload.entry : e)),
         );
+      } else if (payload.action === "cleared") {
+        loadPage();
       }
       // "deleted" and "toggled" are handled by optimistic updates only,
       // so we intentionally ignore them here to avoid double-mutation.
@@ -223,7 +229,7 @@ export const HistorySettings: React.FC = () => {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [loadPage]);
 
   const toggleSaved = async (id: number) => {
     // Optimistic update
@@ -280,6 +286,29 @@ export const HistorySettings: React.FC = () => {
       console.error("Failed to delete entry:", error);
       loadPage();
       throw error;
+    }
+  };
+
+  const clearHistory = async () => {
+    setClearing(true);
+    try {
+      const result = await commands.clearHistory(keepStarred);
+      if (result.status !== "ok") {
+        throw new Error(String(result.error));
+      }
+      if (result.data.failed > 0) {
+        notify({
+          title: t("settings.history.clearPartial", {
+            count: result.data.failed,
+          }),
+        });
+      }
+      setConfirmClear(false);
+    } catch (error) {
+      console.error("Failed to clear history:", error);
+      notify({ title: t("settings.history.clearError") });
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -366,12 +395,62 @@ export const HistorySettings: React.FC = () => {
               label={t("settings.history.openFolder")}
               icon={FolderOpen}
             />
+            <Button
+              variant="danger-ghost"
+              size="sm"
+              className="flex items-center gap-2"
+              disabled={loading || entries.length === 0}
+              onClick={() => {
+                setKeepStarred(true);
+                setConfirmClear(true);
+              }}
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>{t("settings.history.clearAll")}</span>
+            </Button>
           </div>
         </div>
         <div className="bg-background border border-line rounded-lg overflow-visible">
           {content}
         </div>
       </div>
+      <Dialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title={t("settings.history.clearTitle")}
+        closeLabel={t("common.cancel")}
+        dismissible={!clearing}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={clearing}
+              onClick={() => setConfirmClear(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={clearing}
+              onClick={clearHistory}
+            >
+              {t("settings.history.clearConfirm")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm">{t("settings.history.clearBody")}</p>
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={keepStarred}
+            onChange={(e) => setKeepStarred(e.target.checked)}
+          />
+          <span>{t("settings.history.clearKeepStarred")}</span>
+        </label>
+      </Dialog>
     </div>
   );
 };
@@ -452,6 +531,18 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       notify({ title: t("settings.history.deleteError") });
     }
   };
+
+  const [duration, setDuration] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    commands
+      .getRecordingDuration(entry.file_name)
+      .then((value) => live && setDuration(value))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [entry.file_name]);
 
   const formattedDate = formatDateTime(String(entry.timestamp), i18n.language);
 
@@ -580,7 +671,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         )}
       </div>
 
-      <AudioPlayer onLoadRequest={handleLoadAudio} className="w-full" />
+      <AudioPlayer
+        onLoadRequest={handleLoadAudio}
+        knownDuration={duration}
+        className="w-full"
+      />
     </div>
   );
 };

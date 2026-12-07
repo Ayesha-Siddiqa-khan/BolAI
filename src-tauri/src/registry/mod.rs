@@ -18,6 +18,7 @@ pub mod external;
 pub mod pyenv;
 pub mod store;
 pub mod tts;
+pub mod validated;
 pub mod worker;
 
 use serde::{Deserialize, Serialize};

@@ -123,3 +123,66 @@ Status: **registered and compiled; no inference run yet, so the model stays "Com
 - **Loading mechanism**: the package's own `fetch.unpack_any` rebuilds the `.fsq` (every record and file hash-checked) into BOL AI's `model-cache/fermion/` folder, then `backends.load` runs the CPU engine over that directory. The model folder is never written to. The unpacked copy (about 170 MB, derived locally, nothing downloaded) is reused on later starts.
 - **Offline and CPU**: the worker sets `FERMION_DEVICE=cpu` and `HF_HUB_OFFLINE=1` before importing the package. This has not been proven offline-clean by a real run.
 - **Next**: dictate once with Phonon-2.5 English; only a successful transcription may change its status.
+
+## Bark and Indic Transcribe Core workers (built, not yet run)
+
+- `bolai_asr_worker.py` gained `BarkBackend` (runs the model's own `bark_loader.py` only if its SHA-256 matches the reviewed file; weights are CC BY-NC 4.0) and `CanaryOnnxBackend` (NeMo-style 128-bin log-mel, ONNX encoder, greedy full-sequence decoder, text from `bodhan_vocab.json`; needs `onnxruntime` and `numpy`).
+- New runtime slot `external-python-canary-onnx`; the model is recognised by the `indic_canary` model type in `config/config.json`.
+- Status: compiled, linted, Python syntax-checked. No inference has been run. With language "auto" the Canary worker assumes English; choose Urdu (or enable auto-pick with a language set) for Urdu.
+- Attribution required for Indic Transcribe Core: "Built with Indic-Transcribe-Core from Bodhan AI / AI4Bharat."
+
+## Product refinement phase (7 December 2026)
+
+### Implemented and covered by automated checks only
+`tsc`, ESLint, Prettier, the translation check and `cargo check --no-default-features`
+pass. Two new unit tests pass (recording path guard, validation fingerprint). Nothing
+below has yet been exercised in the running application.
+
+- **History:** "Clear all history" with confirmation and "keep starred entries"
+  (deletes transcripts and recordings together; an entry whose recording cannot be
+  removed is kept). Only plain file names inside the recordings folder are ever
+  deleted.
+- **History durations:** rows showed 0:00 because audio was loaded only on playback.
+  The length is now read from the WAV header.
+- **Recording names:** now use milliseconds, so two continuous-dictation phrases in the
+  same second no longer overwrite each other.
+- **General:** a "Speech recognition" section (active model, engine, language,
+  readiness, local processing) with a model switcher. Model settings now follow the
+  active library model instead of the built-in one.
+- **Status:** a library model becomes "Verified" after it transcribes text on this
+  computer; a change to its files or runtime executable revokes this (`validated.json`).
+- **Models:** "Recommended lightweight English models" (Phonon 2.5 English, Underdog
+  Bark 3.0 Clean). Offered only when the files are already in My Models.
+- **About:** links to the BOL AI repository; Handy's MIT attribution moved to
+  Acknowledgements.
+- New strings are in English in every locale and still need translation.
+
+### Licence finding
+The local Bark 3.0 Clean `README.md`, `LICENSE` and `NOTICE` state **CC BY-NC 4.0**, not
+CC BY 4.0. BOL AI must not bundle or commercially distribute it without written
+permission (license@conway.tech). Phonon 2.5 English states CC BY 4.0 weights and
+Apache-2.0 code. The upstream pages have not been re-checked online.
+
+### Managed installation: design, not implemented
+1. A pinned manifest per model: repository revision, file list, sizes, SHA-256.
+2. Download through the existing resumable, hash-checked downloader
+   (`managers/model/download.rs`).
+3. One private runtime under app data: a relocatable CPython plus a locked wheel list
+   with hashes, shared where versions agree. No system Python, PATH or elevation.
+4. Disk preflight (target and temporary drive), staged folder, atomic rename, cleanup
+   on failure or cancel.
+5. Load, then transcribe a bundled sample, before the model is marked ready.
+6. Bark also needs the Parakeet configuration files (about 1.2 MB). Today the worker
+   finds them in a neighbouring folder on the development computer; a production
+   install must fetch them.
+
+Blocked on: network approval (revisions, hashes, licences, runtime sizes), a decision
+on shipping a Python runtime and on the Bark licence, and a clean-machine test.
+
+### Pending
+History search, filters, export and per-entry model or processing time; My Models
+default and advanced views and duplicate detection; storage management and CPU thread
+limits; further Advanced settings; colour and layout refinement; production packaging.
+The updater still names Handy's release page for portable installs
+(`src/components/update-checker/portableInstaller.ts`) and must be changed or disabled
+before any release.

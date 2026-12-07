@@ -13,8 +13,8 @@
 use super::{store, worker, Format, RegistryModel, Task};
 use crate::settings::{get_settings, write_settings};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, Once};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// The worker is compiled into the app, so it is always present and always the
@@ -26,9 +26,37 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 struct Session {
     model_path: String,
     proc: worker::WorkerProcess,
+    last_used: Instant,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static IDLE_WATCHER: Once = Once::new();
+
+/// Frees the worker (and so the model's RAM) once it has been idle for the
+/// "Unload model" time in Advanced settings. The next dictation reloads it.
+fn start_idle_watcher(app: &AppHandle) {
+    let app = app.clone();
+    IDLE_WATCHER.call_once(move || {
+        let _ = std::thread::Builder::new()
+            .name("library-model-idle".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let Some(limit) = get_settings(&app).model_unload_timeout.to_seconds() else {
+                    continue; // Never
+                };
+                let Ok(mut guard) = SESSION.try_lock() else {
+                    continue; // busy transcribing
+                };
+                let idle = guard
+                    .as_ref()
+                    .is_some_and(|s| s.last_used.elapsed() >= Duration::from_secs(limit));
+                if idle {
+                    log::info!("Unloading the library model after {limit}s idle");
+                    *guard = None; // Drop kills the worker process.
+                }
+            });
+    });
+}
 
 /// Backend name and runtime slot for a model, decided by format and task only.
 pub fn backend_for(m: &RegistryModel) -> Option<(&'static str, &'static str)> {
@@ -48,8 +76,14 @@ pub fn backend_for(m: &RegistryModel) -> Option<(&'static str, &'static str)> {
         {
             Some(("onnx_asr", "external-python-onnx-asr"))
         }
+        (Format::Onnx, Task::SpeechRecognition)
+            if m.architecture.as_deref() == Some("indic_canary") =>
+        {
+            Some(("canary_onnx", "external-python-canary-onnx"))
+        }
         (Format::Kaldi, Task::SpeechRecognition) => Some(("vosk", "external-python-vosk")),
         (Format::Fermion, Task::SpeechRecognition) => Some(("fermion", "external-python-fermion")),
+        (Format::Bark, Task::SpeechRecognition) => Some(("bark", "external-python-bark")),
         _ => None,
     }
 }
@@ -61,6 +95,8 @@ fn package_for(backend: &str) -> &'static str {
         "onnx_asr" => "onnx_asr",
         "vosk" => "vosk",
         "fermion" => "fermion",
+        "bark" => "constriction",
+        "canary_onnx" => "onnxruntime",
         _ => "faster_whisper",
     }
 }
@@ -249,7 +285,9 @@ pub fn select(app: &AppHandle, model_id: &str, approve_python: Option<&str>) -> 
 }
 
 /// Runtime slot and the Python package its worker needs.
-const RUNTIME_PACKAGES: [(&str, &str); 6] = [
+const RUNTIME_PACKAGES: [(&str, &str); 8] = [
+    ("external-python-canary-onnx", "onnxruntime"),
+    ("external-python-bark", "constriction"),
     ("external-python-fermion", "fermion"),
     ("external-python-ctranslate2", "faster_whisper"),
     ("external-python-onnx", "sherpa_onnx"),
@@ -350,6 +388,7 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         );
     }
     let python = PathBuf::from(rt.executable.clone().ok_or("No executable approved")?);
+    let runtime_sha = rt.approved_sha256.clone().unwrap_or_default();
     let script = write_worker_script()?;
     let settings = get_settings(app);
 
@@ -377,8 +416,10 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         *guard = Some(Session {
             model_path: model.path.clone(),
             proc,
+            last_used: Instant::now(),
         });
     }
+    start_idle_watcher(app);
     let session = guard.as_mut().ok_or("worker not running")?;
 
     let audio_path = std::env::temp_dir().join(format!("bolai-asr-{}.f32", std::process::id()));
@@ -393,6 +434,33 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         RUN_TIMEOUT,
     );
     let _ = std::fs::remove_file(&audio_path);
+    // Real text from this model and runtime is what "Verified" means.
+    let spoke = result.as_ref().is_ok_and(|v| {
+        v.get("text")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| !t.trim().is_empty())
+    });
+    if spoke {
+        if let Err(e) = store::file_path(app)
+            .and_then(|p| super::validated::record(&p, &model.path, &runtime_sha))
+        {
+            log::warn!("Could not record the model validation: {e}");
+        }
+    }
+    // The idle clock runs from the end of the work, not its start.
+    session.last_used = Instant::now();
+    if settings.model_unload_timeout == crate::settings::ModelUnloadTimeout::Immediately {
+        let text = result.as_ref().ok().map(|v| {
+            v.get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or_default()
+                .to_string()
+        });
+        if let Some(text) = text {
+            *guard = None;
+            return Ok(text);
+        }
+    }
     match result {
         Ok(v) => Ok(v
             .get("text")

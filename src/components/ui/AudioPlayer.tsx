@@ -21,6 +21,8 @@ interface AudioPlayerProps {
   onLoadRequest?: () => Promise<string | null>;
   className?: string;
   autoPlay?: boolean;
+  /** Length in seconds, shown before the audio itself is loaded. */
+  knownDuration?: number | null;
 }
 
 interface AudioPlayerGroupContextValue {
@@ -60,6 +62,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   onLoadRequest,
   className = "",
   autoPlay = false,
+  knownDuration,
 }) => {
   const { t } = useTranslation();
   const group = useContext(AudioPlayerGroupContext);
@@ -339,7 +342,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         />
 
         <span className="text-xs text-ink-2 min-w-[30px] tabular-nums">
-          {formatTime(duration)}
+          {duration > 0 || knownDuration != null
+            ? formatTime(duration || knownDuration || 0)
+            : "–:––"}
         </span>
       </div>
     </div>

@@ -375,7 +375,7 @@
         "title": "اللغات المفضلة",
         "description": "اللغات التي تتحدثها. يستخدمها BOL AI للتوصية بالنماذج.",
         "noMatch": "لا توجد لغة تطابق «{{query}}»",
-        "weak": "لا يوجد نموذج يتعرف على {{languages}} جيدًا بعد."
+        "weak": "No built-in model is rated for {{languages}}. Models in My Models may support it."
       },
       "shortcutActivation": {
         "title": "سلوك الاختصار",
@@ -390,6 +390,10 @@
           "push_to_talk": "يسجّل أثناء الضغط على الاختصار",
           "toggle": "انقر على الاختصار لبدء التسجيل، وانقر مرة أخرى للإيقاف"
         }
+      },
+      "continuousDictation": {
+        "label": "Continuous dictation",
+        "description": "Hands-free: after you tap the shortcut, BOL AI pastes each phrase when you pause, then keeps listening. Tap again to stop. Pasted text cannot be taken back, and speech during the short moment a phrase is processed is not captured. Needs the voice-activity filter on; stops by itself after a minute of silence."
       }
     },
     "models": {
@@ -717,7 +721,14 @@
       "showMore": "عرض المزيد",
       "showLess": "عرض أقل",
       "dropTitle": "أفلت الملف لنسخه",
-      "dropDescription": "سيظهر في السجل."
+      "dropDescription": "سيظهر في السجل.",
+      "clearAll": "Clear all history",
+      "clearTitle": "Clear all history?",
+      "clearBody": "This permanently deletes the transcripts and their audio recordings stored by BOL AI. It cannot be undone.",
+      "clearKeepStarred": "Keep starred entries",
+      "clearConfirm": "Delete",
+      "clearError": "Could not clear the history",
+      "clearPartial": "{{count}} entries were kept because their recording could not be deleted"
     },
     "debug": {
       "title": "تصحيح الأخطاء",
@@ -882,9 +893,9 @@
         "description": "الموقع الذي يخزن فيه BOL AI بياناته"
       },
       "sourceCode": {
-        "title": "Based on Handy",
-        "description": "BOL AI is built on Handy by CJ Pais, released under the MIT licence",
-        "button": "View Handy on GitHub"
+        "title": "Source code",
+        "description": "BOL AI (بول اے آئی): private, offline voice typing",
+        "button": "View BOL AI on GitHub"
       },
       "acknowledgments": {
         "title": "شكر وتقدير",
@@ -892,8 +903,25 @@
           "title": "ggml",
           "description": "استنتاج عالي الأداء لنموذج التعرف التلقائي على الكلام Whisper من OpenAI",
           "details": ".يستخدم BOL AI برنامج ggml لمعالجة سريعة ومحلية لتحويل الكلام إلى نص. شكراً للعمل الرائع الذي قام به Georgi Gerganov والمساهمون"
+        },
+        "handy": {
+          "title": "Handy",
+          "description": "The open-source project BOL AI is built from",
+          "details": "MIT Licence. Copyright (c) 2025 CJ Pais.",
+          "button": "View Handy on GitHub"
         }
       }
+    },
+    "activeModel": {
+      "title": "Speech recognition",
+      "model": "Active model",
+      "modelDescription": "Lists downloaded models and library models that have transcribed on this computer",
+      "engine": "Engine",
+      "language": "Language",
+      "automatic": "Automatic",
+      "readiness": "Readiness",
+      "processing": "Transcription",
+      "local": "Runs on this computer"
     }
   },
   "footer": {
@@ -1069,6 +1097,17 @@
       "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
       "speak": "Speak with {{name}}",
       "speaking": "Speaking…"
+    },
+    "recommended": {
+      "title": "Recommended lightweight English models",
+      "note": "In-app download is not available yet. These appear as ready to use once their folder is added in My Models. Sizes and error rates are the publishers' figures.",
+      "weights": "Model weights",
+      "engine": "Engine",
+      "licence": "Licence",
+      "benchmark": "Published accuracy",
+      "status": "On this computer",
+      "notFound": "Not found in My Models",
+      "card": "Model page"
     }
   }
 }

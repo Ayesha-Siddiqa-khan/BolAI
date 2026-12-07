@@ -16,7 +16,9 @@ pub fn load(path: &Path) -> Registry {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else {
         return Registry::default();
     };
-    migrate(v)
+    let mut r = migrate(v);
+    super::validated::apply(path, &mut r);
+    r
 }
 
 /// Upgrade older documents. v1 is the first schema, so this only validates.

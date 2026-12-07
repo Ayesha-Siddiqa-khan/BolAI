@@ -597,6 +597,7 @@ impl TranscriptionCoordinator {
                                 if let Some(effect) = state.on_grace_expired() {
                                     run_effect(&app, &mut state, effect);
                                 }
+                                crate::continuous::set_locked(state.is_recording_locked());
                                 if !was_locked && state.is_recording_locked() {
                                     emit_recording_phase(&app, RecordingPhase::Locked);
                                 }
@@ -640,6 +641,7 @@ impl TranscriptionCoordinator {
                             }
                         }
                     }
+                    crate::continuous::set_locked(state.is_recording_locked());
                     if !was_locked && state.is_recording_locked() {
                         emit_recording_phase(&app, RecordingPhase::Locked);
                     }

@@ -126,7 +126,9 @@ export const RegistrySettings: React.FC = () => {
       {ttsModels.length > 0 && (
         <SettingsGroup title={t("registry.tts.title")}>
           <div className="p-4 space-y-3">
-            <p className="text-sm text-ink-3">{t("registry.tts.description")}</p>
+            <p className="text-sm text-ink-3">
+              {t("registry.tts.description")}
+            </p>
             <textarea
               className="w-full rounded-md border border-line bg-transparent p-2 text-sm"
               rows={3}

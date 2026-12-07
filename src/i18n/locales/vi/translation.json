@@ -375,7 +375,7 @@
         "title": "Ngôn ngữ ưa thích",
         "description": "Các ngôn ngữ bạn nói. BOL AI dùng chúng để đề xuất mô hình.",
         "noMatch": "Không có ngôn ngữ nào khớp với “{{query}}”",
-        "weak": "Chưa có mô hình nào nhận dạng tốt {{languages}}."
+        "weak": "No built-in model is rated for {{languages}}. Models in My Models may support it."
       },
       "shortcutActivation": {
         "title": "Hành vi phím tắt",
@@ -390,6 +390,10 @@
           "push_to_talk": "Ghi âm trong lúc bạn giữ phím tắt",
           "toggle": "Nhấn phím tắt để bắt đầu ghi âm, nhấn lại để dừng"
         }
+      },
+      "continuousDictation": {
+        "label": "Continuous dictation",
+        "description": "Hands-free: after you tap the shortcut, BOL AI pastes each phrase when you pause, then keeps listening. Tap again to stop. Pasted text cannot be taken back, and speech during the short moment a phrase is processed is not captured. Needs the voice-activity filter on; stops by itself after a minute of silence."
       }
     },
     "models": {
@@ -717,7 +721,14 @@
       "showMore": "Xem thêm",
       "showLess": "Thu gọn",
       "dropTitle": "Thả để chép lời",
-      "dropDescription": "Nó sẽ xuất hiện trong Lịch sử."
+      "dropDescription": "Nó sẽ xuất hiện trong Lịch sử.",
+      "clearAll": "Clear all history",
+      "clearTitle": "Clear all history?",
+      "clearBody": "This permanently deletes the transcripts and their audio recordings stored by BOL AI. It cannot be undone.",
+      "clearKeepStarred": "Keep starred entries",
+      "clearConfirm": "Delete",
+      "clearError": "Could not clear the history",
+      "clearPartial": "{{count}} entries were kept because their recording could not be deleted"
     },
     "debug": {
       "title": "Gỡ lỗi",
@@ -882,9 +893,9 @@
         "description": "Vị trí BOL AI lưu trữ dữ liệu"
       },
       "sourceCode": {
-        "title": "Based on Handy",
-        "description": "BOL AI is built on Handy by CJ Pais, released under the MIT licence",
-        "button": "View Handy on GitHub"
+        "title": "Source code",
+        "description": "BOL AI (بول اے آئی): private, offline voice typing",
+        "button": "View BOL AI on GitHub"
       },
       "acknowledgments": {
         "title": "Lời cảm ơn",
@@ -892,8 +903,25 @@
           "title": "ggml",
           "description": "Suy luận hiệu suất cao của mô hình nhận dạng giọng nói tự động Whisper của OpenAI",
           "details": "BOL AI sử dụng ggml để xử lý chuyển đổi giọng nói thành văn bản nhanh, cục bộ. Cảm ơn công việc tuyệt vời của Georgi Gerganov và các cộng tác viên."
+        },
+        "handy": {
+          "title": "Handy",
+          "description": "The open-source project BOL AI is built from",
+          "details": "MIT Licence. Copyright (c) 2025 CJ Pais.",
+          "button": "View Handy on GitHub"
         }
       }
+    },
+    "activeModel": {
+      "title": "Speech recognition",
+      "model": "Active model",
+      "modelDescription": "Lists downloaded models and library models that have transcribed on this computer",
+      "engine": "Engine",
+      "language": "Language",
+      "automatic": "Automatic",
+      "readiness": "Readiness",
+      "processing": "Transcription",
+      "local": "Runs on this computer"
     }
   },
   "footer": {
@@ -1069,6 +1097,17 @@
       "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
       "speak": "Speak with {{name}}",
       "speaking": "Speaking…"
+    },
+    "recommended": {
+      "title": "Recommended lightweight English models",
+      "note": "In-app download is not available yet. These appear as ready to use once their folder is added in My Models. Sizes and error rates are the publishers' figures.",
+      "weights": "Model weights",
+      "engine": "Engine",
+      "licence": "Licence",
+      "benchmark": "Published accuracy",
+      "status": "On this computer",
+      "notFound": "Not found in My Models",
+      "card": "Model page"
     }
   }
 }

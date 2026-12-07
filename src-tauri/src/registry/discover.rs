@@ -237,7 +237,9 @@ pub fn infer_from_layout(files: &[String], config: Option<&serde_json::Value>) -
             Some(a) if a.to_lowercase().contains("parakeet") => Task::SpeechRecognition,
             _ => Task::Unknown,
         };
-        notes.push("Needs its own loader script, which BOL AI does not run.".into());
+        notes.push(
+            "Runs through its own bark_loader.py, only if it matches the reviewed version.".into(),
+        );
         return Some(Inferred {
             format: Format::Bark,
             task,
@@ -518,6 +520,12 @@ fn classify_dir(dir: &Path, name: &str, within: Option<&Path>) -> Option<Registr
     let mut config = fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    if config.is_none() {
+        // Some packages keep their configuration in a `config/` sub-folder.
+        config = fs::read_to_string(dir.join("config").join("config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    }
     if config.is_none() {
         if let Some(b) = names.iter().find(|n| n.ends_with(".bark")) {
             config = bark_config(&dir.join(b));

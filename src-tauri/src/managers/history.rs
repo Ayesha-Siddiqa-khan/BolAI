@@ -61,6 +61,25 @@ pub enum HistoryUpdatePayload {
     Deleted { id: i64 },
     #[serde(rename = "toggled")]
     Toggled { id: i64 },
+    /// "Clear all history" ran; the list reloads.
+    #[serde(rename = "cleared")]
+    Cleared,
+}
+
+/// What "Clear all history" did.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ClearHistoryResult {
+    pub deleted: u32,
+    pub kept_saved: u32,
+    /// Entries left in place because their recording could not be removed.
+    pub failed: u32,
+}
+
+/// The recording for `file_name`, only if it is a plain file name inside
+/// `dir`. Anything else (absolute path, `..`) must never be deleted.
+fn recording_in(dir: &std::path::Path, file_name: &str) -> Option<PathBuf> {
+    let plain = std::path::Path::new(file_name).file_name()?;
+    (plain == std::ffi::OsStr::new(file_name)).then(|| dir.join(plain))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -468,7 +487,9 @@ impl HistoryManager {
             )?;
 
             // Delete WAV file
-            let file_path = self.recordings_dir.join(file_name);
+            let Some(file_path) = recording_in(&self.recordings_dir, file_name) else {
+                continue;
+            };
             if file_path.exists() {
                 if let Err(e) = fs::remove_file(&file_path) {
                     error!("Failed to delete WAV file {}: {}", file_name, e);
@@ -694,8 +715,8 @@ impl HistoryManager {
         // Get the entry to find the file name
         if let Some(entry) = self.get_entry_by_id(id).await? {
             // Delete the audio file first
-            let file_path = self.get_audio_file_path(&entry.file_name);
-            if file_path.exists() {
+            let file_path = recording_in(&self.recordings_dir, &entry.file_name);
+            if let Some(file_path) = file_path.filter(|p| p.exists()) {
                 if let Err(e) = fs::remove_file(&file_path) {
                     error!("Failed to delete audio file {}: {}", entry.file_name, e);
                     // Continue with database deletion even if file deletion fails
@@ -719,6 +740,71 @@ impl HistoryManager {
         Ok(())
     }
 
+    /// Every entry id, newest first, optionally without starred ones.
+    pub fn entry_ids(&self, keep_saved: bool) -> Result<Vec<(i64, String)>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, file_name FROM transcription_history
+             WHERE ?1 = 0 OR saved = 0 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![keep_saved], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Delete transcripts and their recordings. An entry whose recording
+    /// cannot be removed is kept, so no audio is left without a record.
+    pub fn clear_entries(&self, keep_saved: bool) -> Result<ClearHistoryResult> {
+        let targets = self.entry_ids(keep_saved)?;
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction()?;
+        let mut deleted = 0u32;
+        let mut failed = 0u32;
+        for (id, file_name) in &targets {
+            if let Some(path) = recording_in(&self.recordings_dir, file_name) {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        error!("Failed to delete recording {}: {}", file_name, e);
+                        failed += 1;
+                        continue;
+                    }
+                }
+            }
+            tx.execute(
+                "DELETE FROM transcription_history WHERE id = ?1",
+                params![id],
+            )?;
+            deleted += 1;
+        }
+        tx.commit()?;
+        let kept_saved: u32 = if keep_saved {
+            conn.query_row(
+                "SELECT COUNT(*) FROM transcription_history WHERE saved = 1",
+                [],
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
+        if let Err(e) = HistoryUpdatePayload::Cleared.emit(&self.app_handle) {
+            error!("Failed to emit history-updated event: {}", e);
+        }
+        Ok(ClearHistoryResult {
+            deleted,
+            kept_saved,
+            failed,
+        })
+    }
+
+    /// Length of a recording in seconds, from its WAV header.
+    pub fn recording_duration(&self, file_name: &str) -> Option<f64> {
+        let path = recording_in(&self.recordings_dir, file_name)?;
+        let reader = hound::WavReader::open(path).ok()?;
+        let rate = reader.spec().sample_rate;
+        (rate > 0).then(|| f64::from(reader.duration()) / f64::from(rate))
+    }
+
     fn format_timestamp_title(&self, timestamp: i64) -> String {
         if let Some(utc_datetime) = DateTime::from_timestamp(timestamp, 0) {
             // Convert UTC to local timezone
@@ -734,6 +820,15 @@ impl HistoryManager {
 mod tests {
     use super::*;
     use rusqlite::{params, Connection};
+
+    #[test]
+    fn only_plain_file_names_are_deletable() {
+        let dir = std::path::Path::new("rec");
+        assert_eq!(recording_in(dir, "a.wav"), Some(dir.join("a.wav")));
+        for bad in ["../a.wav", "x/a.wav", "/etc/passwd", "..", ""] {
+            assert_eq!(recording_in(dir, bad), None, "{bad}");
+        }
+    }
 
     fn setup_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("open in-memory db");

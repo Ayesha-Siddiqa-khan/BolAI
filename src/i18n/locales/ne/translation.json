@@ -375,7 +375,7 @@
         "title": "मनपर्ने भाषाहरू",
         "description": "तपाईंले बोल्ने भाषाहरू। BOL AI ले यिनको आधारमा मोडेल सिफारिस गर्छ।",
         "noMatch": "“{{query}}” सँग मिल्ने कुनै भाषा छैन",
-        "weak": "कुनै मोडेलले अहिलेसम्म {{languages}} राम्ररी चिन्दैन।"
+        "weak": "No built-in model is rated for {{languages}}. Models in My Models may support it."
       },
       "shortcutActivation": {
         "title": "सर्टकटको व्यवहार",
@@ -390,6 +390,10 @@
           "push_to_talk": "सर्टकट थिचिराखेसम्म रेकर्ड गर्छ",
           "toggle": "रेकर्डिङ सुरु गर्न सर्टकट ट्याप गर्नुहोस्, रोक्न फेरि ट्याप गर्नुहोस्"
         }
+      },
+      "continuousDictation": {
+        "label": "Continuous dictation",
+        "description": "Hands-free: after you tap the shortcut, BOL AI pastes each phrase when you pause, then keeps listening. Tap again to stop. Pasted text cannot be taken back, and speech during the short moment a phrase is processed is not captured. Needs the voice-activity filter on; stops by itself after a minute of silence."
       }
     },
     "models": {
@@ -717,7 +721,14 @@
       "showMore": "थप देखाउनुहोस्",
       "showLess": "कम देखाउनुहोस्",
       "dropTitle": "ट्रान्सक्राइब गर्न छोड्नुहोस्",
-      "dropDescription": "यो इतिहासमा देखिनेछ।"
+      "dropDescription": "यो इतिहासमा देखिनेछ।",
+      "clearAll": "Clear all history",
+      "clearTitle": "Clear all history?",
+      "clearBody": "This permanently deletes the transcripts and their audio recordings stored by BOL AI. It cannot be undone.",
+      "clearKeepStarred": "Keep starred entries",
+      "clearConfirm": "Delete",
+      "clearError": "Could not clear the history",
+      "clearPartial": "{{count}} entries were kept because their recording could not be deleted"
     },
     "debug": {
       "title": "डिबग",
@@ -882,9 +893,9 @@
         "description": "BOL AI ले आफ्नो डेटा भण्डारण गर्ने स्थान"
       },
       "sourceCode": {
-        "title": "Based on Handy",
-        "description": "BOL AI is built on Handy by CJ Pais, released under the MIT licence",
-        "button": "View Handy on GitHub"
+        "title": "Source code",
+        "description": "BOL AI (بول اے آئی): private, offline voice typing",
+        "button": "View BOL AI on GitHub"
       },
       "acknowledgments": {
         "title": "आभार",
@@ -892,8 +903,25 @@
           "title": "ggml",
           "description": "अन-डिभाइस मेसिन लर्निङ अनुमानका लागि उच्च-प्रदर्शन टेन्सर लाइब्रेरी",
           "details": "BOL AI को स्थानीय स्पिच-टु-टेक्स्ट transcribe.cpp र ggml मा आधारित छ। Georgi Gerganov र योगदानकर्ताहरूको उत्कृष्ट कामका लागि धन्यवाद।"
+        },
+        "handy": {
+          "title": "Handy",
+          "description": "The open-source project BOL AI is built from",
+          "details": "MIT Licence. Copyright (c) 2025 CJ Pais.",
+          "button": "View Handy on GitHub"
         }
       }
+    },
+    "activeModel": {
+      "title": "Speech recognition",
+      "model": "Active model",
+      "modelDescription": "Lists downloaded models and library models that have transcribed on this computer",
+      "engine": "Engine",
+      "language": "Language",
+      "automatic": "Automatic",
+      "readiness": "Readiness",
+      "processing": "Transcription",
+      "local": "Runs on this computer"
     }
   },
   "footer": {
@@ -1069,6 +1097,17 @@
       "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
       "speak": "Speak with {{name}}",
       "speaking": "Speaking…"
+    },
+    "recommended": {
+      "title": "Recommended lightweight English models",
+      "note": "In-app download is not available yet. These appear as ready to use once their folder is added in My Models. Sizes and error rates are the publishers' figures.",
+      "weights": "Model weights",
+      "engine": "Engine",
+      "licence": "Licence",
+      "benchmark": "Published accuracy",
+      "status": "On this computer",
+      "notFound": "Not found in My Models",
+      "card": "Model page"
     }
   }
 }

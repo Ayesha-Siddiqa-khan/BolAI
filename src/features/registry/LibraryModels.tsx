@@ -47,8 +47,11 @@ export const LibraryModels: React.FC = () => {
             String(m.model.format).startsWith("c_translate") ||
             m.model.format === "kaldi" ||
             m.model.format === "fermion" ||
+            m.model.format === "bark" ||
             (m.model.format === "onnx" &&
-              (arch === "onnx-transducer" || arch.startsWith("nemo-conformer")));
+              (arch === "onnx-transducer" ||
+                arch === "indic_canary" ||
+                arch.startsWith("nemo-conformer")));
           const isActive = activeId === m.model.id;
           return (
             <li

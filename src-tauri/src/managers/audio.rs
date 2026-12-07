@@ -533,7 +533,10 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let on_audio: AudioFrameCallback = Arc::new(move |frame| stream_router.feed(frame));
+        let on_audio: AudioFrameCallback = Arc::new(move |frame| {
+            crate::continuous::note_speech(frame);
+            stream_router.feed(frame)
+        });
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
@@ -1086,6 +1089,14 @@ impl AudioRecordingManager {
                         },
                     );
                     debug!("Recording requested for binding {binding_id}");
+                    if get_settings(&self.app_handle).continuous_dictation {
+                        crate::continuous::watch(
+                            self.app_handle.clone(),
+                            generation,
+                            Arc::clone(&self.capture_generation),
+                            binding_id.to_string(),
+                        );
+                    }
                     return Ok(RecordingReadiness {
                         receiver,
                         generation,

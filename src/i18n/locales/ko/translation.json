@@ -375,7 +375,7 @@
         "title": "선호 언어",
         "description": "내가 사용하는 언어입니다. BOL AI가 모델을 추천하는 데 사용합니다.",
         "noMatch": "「{{query}}」와(과) 일치하는 언어가 없습니다",
-        "weak": "아직 {{languages}}을(를) 잘 인식하는 모델이 없습니다."
+        "weak": "No built-in model is rated for {{languages}}. Models in My Models may support it."
       },
       "shortcutActivation": {
         "title": "단축키 동작",
@@ -390,6 +390,10 @@
           "push_to_talk": "단축키를 누르고 있는 동안 녹음합니다",
           "toggle": "단축키를 탭하면 녹음을 시작하고, 다시 탭하면 중지합니다"
         }
+      },
+      "continuousDictation": {
+        "label": "Continuous dictation",
+        "description": "Hands-free: after you tap the shortcut, BOL AI pastes each phrase when you pause, then keeps listening. Tap again to stop. Pasted text cannot be taken back, and speech during the short moment a phrase is processed is not captured. Needs the voice-activity filter on; stops by itself after a minute of silence."
       }
     },
     "models": {
@@ -717,7 +721,14 @@
       "showMore": "더 보기",
       "showLess": "간략히 보기",
       "dropTitle": "놓아서 받아쓰기",
-      "dropDescription": "기록에 표시됩니다."
+      "dropDescription": "기록에 표시됩니다.",
+      "clearAll": "Clear all history",
+      "clearTitle": "Clear all history?",
+      "clearBody": "This permanently deletes the transcripts and their audio recordings stored by BOL AI. It cannot be undone.",
+      "clearKeepStarred": "Keep starred entries",
+      "clearConfirm": "Delete",
+      "clearError": "Could not clear the history",
+      "clearPartial": "{{count}} entries were kept because their recording could not be deleted"
     },
     "debug": {
       "title": "디버그",
@@ -882,9 +893,9 @@
         "description": "BOL AI가 데이터를 저장하는 위치"
       },
       "sourceCode": {
-        "title": "Based on Handy",
-        "description": "BOL AI is built on Handy by CJ Pais, released under the MIT licence",
-        "button": "View Handy on GitHub"
+        "title": "Source code",
+        "description": "BOL AI (بول اے آئی): private, offline voice typing",
+        "button": "View BOL AI on GitHub"
       },
       "acknowledgments": {
         "title": "감사의 말",
@@ -892,8 +903,25 @@
           "title": "ggml",
           "description": "OpenAI의 Whisper 자동 음성 인식 모델의 고성능 추론",
           "details": "BOL AI는 빠르고 로컬 음성-텍스트 처리를 위해 ggml를 사용합니다. Georgi Gerganov와 기여자들의 놀라운 작업에 감사드립니다."
+        },
+        "handy": {
+          "title": "Handy",
+          "description": "The open-source project BOL AI is built from",
+          "details": "MIT Licence. Copyright (c) 2025 CJ Pais.",
+          "button": "View Handy on GitHub"
         }
       }
+    },
+    "activeModel": {
+      "title": "Speech recognition",
+      "model": "Active model",
+      "modelDescription": "Lists downloaded models and library models that have transcribed on this computer",
+      "engine": "Engine",
+      "language": "Language",
+      "automatic": "Automatic",
+      "readiness": "Readiness",
+      "processing": "Transcription",
+      "local": "Runs on this computer"
     }
   },
   "footer": {
@@ -1069,6 +1097,17 @@
       "description": "Type text and hear it spoken by a model from your models folder. Set up the runtimes first.",
       "speak": "Speak with {{name}}",
       "speaking": "Speaking…"
+    },
+    "recommended": {
+      "title": "Recommended lightweight English models",
+      "note": "In-app download is not available yet. These appear as ready to use once their folder is added in My Models. Sizes and error rates are the publishers' figures.",
+      "weights": "Model weights",
+      "engine": "Engine",
+      "licence": "Licence",
+      "benchmark": "Published accuracy",
+      "status": "On this computer",
+      "notFound": "Not found in My Models",
+      "card": "Model page"
     }
   }
 }

@@ -41,7 +41,14 @@ pub fn handle_shortcut_event(
                 binding_id,
                 hotkey_string,
                 is_pressed,
-                settings.shortcut_activation,
+                // Continuous dictation needs a session that stays open after the
+                // key is released, so the shortcut becomes press-to-start,
+                // press-to-stop whatever "Shortcut Behavior" is set to.
+                if settings.continuous_dictation {
+                    crate::settings::ShortcutActivation::Toggle
+                } else {
+                    settings.shortcut_activation
+                },
                 std::time::Duration::from_millis(settings.hold_threshold_ms),
             );
         } else {

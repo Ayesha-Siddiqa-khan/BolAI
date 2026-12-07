@@ -67,6 +67,26 @@ pub fn builtin_runtimes() -> Vec<RegistryRuntime> {
             tasks: vec![Task::SpeechRecognition],
         },
         RegistryRuntime {
+            id: "external-python-canary-onnx".into(),
+            name: "Python + ONNX Runtime for Canary models (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Onnx],
+            tasks: vec![Task::SpeechRecognition],
+        },
+        RegistryRuntime {
+            id: "external-python-bark".into(),
+            name: "Python + Bark loader (external)".into(),
+            kind: RuntimeKind::PythonEnv,
+            executable: None,
+            approved_sha256: None,
+            enabled: false,
+            formats: vec![Format::Bark],
+            tasks: vec![Task::SpeechRecognition],
+        },
+        RegistryRuntime {
             id: "external-python-fermion".into(),
             name: "Python + Fermion Research (external)".into(),
             kind: RuntimeKind::PythonEnv,
@@ -129,7 +149,7 @@ pub fn model_status(m: &RegistryModel, runtimes: &[RegistryRuntime]) -> (ModelSt
     if !omnivoice_tts
         && matches!(
             m.format,
-            Format::PyTorch | Format::Safetensors | Format::Cactus | Format::Bark
+            Format::PyTorch | Format::Safetensors | Format::Cactus
         )
     {
         // No bundled path runs raw framework checkpoints.

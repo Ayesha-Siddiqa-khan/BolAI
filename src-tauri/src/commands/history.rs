@@ -1,5 +1,5 @@
 use crate::managers::{
-    history::{HistoryEntry, HistoryManager, PaginatedHistory},
+    history::{ClearHistoryResult, HistoryEntry, HistoryManager, PaginatedHistory},
     transcription_jobs::TranscriptionJobManager,
 };
 use std::path::PathBuf;
@@ -59,6 +59,35 @@ pub async fn delete_history_entry(
         .delete_entry(id)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Deletes all history (transcripts and recordings), optionally keeping
+/// starred entries.
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_history(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    jobs: State<'_, Arc<TranscriptionJobManager>>,
+    keep_saved: bool,
+) -> Result<ClearHistoryResult, String> {
+    for (id, _) in history_manager
+        .entry_ids(keep_saved)
+        .map_err(|e| e.to_string())?
+    {
+        jobs.cancel(id);
+    }
+    history_manager
+        .clear_entries(keep_saved)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_recording_duration(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    file_name: String,
+) -> Option<f64> {
+    history_manager.recording_duration(&file_name)
 }
 
 /// Queues the entry to be transcribed again with the current model. Its
