@@ -1,6 +1,6 @@
 # Build Instructions
 
-This guide covers how to set up the development environment and build Handy from source across different platforms.
+This guide covers how to set up the development environment and build BOL AI from source across different platforms.
 
 ## Prerequisites
 
@@ -77,8 +77,8 @@ This guide covers how to set up the development environment and build Handy from
 ### 1. Clone the Repository
 
 ```bash
-git clone git@github.com:cjpais/Handy.git
-cd Handy
+git clone https://github.com/Ayesha-Siddiqa-khan/BolAI.git
+cd BolAI
 ```
 
 ### 2. Install Dependencies
@@ -113,49 +113,33 @@ runtime because its PyTorch and Python requirements differ.
 
 Windows x64 release builds provision their runtimes from the Models page.
 
-## Linux Install (from source)
+## Linux installation
 
-The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.
-
-**Install from the deb bundle** (works on any Linux distro):
-
-```bash
-cd /tmp
-ar x /path/to/Handy/src-tauri/target/release/bundle/deb/Handy_*_amd64.deb data.tar.gz
-tar xzf data.tar.gz
-sudo cp usr/bin/handy /usr/bin/
-sudo cp -a usr/lib/. /usr/lib/
-sudo cp -r usr/share/icons/hicolor/* /usr/share/icons/hicolor/
-sudo cp usr/share/applications/Handy.desktop /usr/share/applications/
-```
-
-The runtime libraries live in the app-private `/usr/lib/Handy/` (on the binary's rpath), so no `ldconfig` step is needed.
-
-After subsequent rebuilds, copy the binary and any refreshed runtime libraries:
-
-```bash
-sudo cp src-tauri/target/release/handy /usr/bin/
-sudo mkdir -p /usr/lib/Handy
-sudo cp -a src-tauri/transcribe-libs/. /usr/lib/Handy/
-```
-
-Resources only need re-copying if they change upstream (new icons, sounds, models, etc.).
+Build a bundle using the command above and choose the package for your distribution. For a Debian package, install the generated file with `sudo apt install ./your-package.deb`. The bundle includes the application resources and native libraries.
 
 ## Troubleshooting
+
+### Linux shortcuts and pasting
+
+On Wayland, configure a compositor shortcut to run `bolai --toggle-transcription` if the desktop does not pass global shortcuts to the app. For paste support, install `wtype` on compositors that support the virtual keyboard protocol, or configure `ydotool` on systems that use it. On X11, BOL AI can use `xdotool`. Select the matching tool under **Advanced**.
+
+### macOS shortcuts and Secure Input
+
+macOS limits global keyboard listeners while an app holds Secure Input. Finish editing the password or leave the secure field, then retry the shortcut. If the warning persists, close the app shown in the warning and check **System Settings → Privacy & Security → Accessibility** for BOL AI.
 
 ### macOS Accessibility remains enabled after a local rebuild
 
 Local builds use the ad-hoc `signingIdentity: "-"`. A rebuild can have a new macOS code
 identity while the old **System Settings > Privacy & Security > Accessibility** entry
-remains visibly enabled, leaving Handy on `Waiting...`.
+remains visibly enabled, leaving BOL AI on `Waiting...`.
 
-After installing the final bundle at `/Applications/Handy.app`, quit Handy, clear only its
+After installing the final bundle at `/Applications/BOL AI.app`, quit BOL AI, clear only its
 stale Accessibility record, then reopen it:
 
 ```bash
-osascript -e 'tell application id "com.pais.handy" to quit' || true
-tccutil reset Accessibility com.pais.handy
-open /Applications/Handy.app
+osascript -e 'tell application id "com.bolai.desktop" to quit' || true
+tccutil reset Accessibility com.bolai.desktop
+open "/Applications/BOL AI.app"
 ```
 
 Grant Accessibility again when prompted. This does not reset Microphone or other TCC
@@ -165,8 +149,8 @@ For optional diagnosis, compare the designated requirements of the previous and 
 bundles:
 
 ```bash
-codesign -dr - /path/to/previous/Handy.app 2>&1
-codesign -dr - /Applications/Handy.app 2>&1
+codesign -dr - "/path/to/previous/BOL AI.app" 2>&1
+codesign -dr - "/Applications/BOL AI.app" 2>&1
 ```
 
 An ad-hoc requirement contains a `cdhash`; a changed requirement confirms the rebuild is
@@ -182,7 +166,7 @@ and stale-permission report.
 The error from Tauri:
 
 ```
-Bundling Handy_*_amd64.AppImage
+Bundling <generated BOL AI AppImage>
 failed to bundle project `failed to run linuxdeploy`
 ```
 
@@ -191,7 +175,7 @@ Tauri swallows the real linuxdeploy error. To see it, run linuxdeploy manually:
 ```bash
 cd src-tauri/target/release/bundle/appimage
 ~/.cache/tauri/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
-  --appdir Handy.AppDir --plugin gtk --output appimage
+  --appdir ./your-app.AppDir --plugin gtk --output appimage
 ```
 
 **Workaround:** The binary, deb, and rpm bundles all build fine — only the AppImage step fails. To skip it:
@@ -246,7 +230,7 @@ around either case with a short Cargo target directory:
 $env:CARGO_TARGET_DIR = "C:\h"
 
 # Or persist it for all future terminals (note: redirects ALL your
-# Rust projects' build output, not just Handy):
+# Rust projects' build output, not just BOL AI):
 [Environment]::SetEnvironmentVariable('CARGO_TARGET_DIR', 'C:\h', 'User')
 ```
 
@@ -257,11 +241,11 @@ and `bun run tauri build` work normally.
 
 ### Windows `tauri build` fails at bundling with `program not found`
 
-If the build compiles all the way to `Built application at: ...\handy.exe` and
+If the build compiles all the way to `Built application at: ...\bolai.exe` and
 then fails with:
 
 ```
-Signing C:\...\handy.exe with a custom signing command
+Signing C:\...\bolai.exe with a custom signing command
 failed to bundle project `program not found`
 ```
 
