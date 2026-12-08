@@ -107,6 +107,25 @@ fn load_registry(app: &AppHandle) -> Result<super::Registry, String> {
     Ok(store::load(&store::file_path(app)?))
 }
 
+/// An opt-in development interpreter must still have the Library's explicit
+/// approval for this file and hash. The public build always provisions its own.
+pub(crate) fn development_python(app: &AppHandle) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let wanted = std::fs::canonicalize(std::env::var_os("BOLAI_DEV_ASR_PYTHON")?).ok()?;
+    let approved = load_registry(app).ok()?.runtimes.into_iter().any(|rt| {
+        rt.enabled
+            && rt.kind == super::RuntimeKind::PythonEnv
+            && rt
+                .executable
+                .as_deref()
+                .is_some_and(|p| Path::new(p) == wanted)
+            && store::approval_valid(&rt)
+    });
+    approved.then_some(wanted)
+}
+
 /// Primary language subtag, lower-case ("ur-PK" -> "ur").
 fn lang_key(s: &str) -> String {
     s.split(['-', '_']).next().unwrap_or("").to_lowercase()
@@ -189,10 +208,11 @@ fn managed_selected(app: &AppHandle, id: &str) -> Option<RegistryModel> {
             .to_string_lossy()
             .to_string(),
         task: Task::SpeechRecognition,
-        format: if spec.backend == "bark" {
-            Format::Bark
-        } else {
-            Format::Fermion
+        format: match spec.backend {
+            "bark" => Format::Bark,
+            "fermion" => Format::Fermion,
+            "espnet" => Format::PyTorch,
+            _ => Format::Onnx,
         },
         size_bytes: spec.weight_bytes() as f64,
         licence: Some(spec.licence.to_string()),
@@ -200,7 +220,7 @@ fn managed_selected(app: &AppHandle, id: &str) -> Option<RegistryModel> {
         notes: vec![],
         missing_files: vec![],
         verified: false,
-        languages: vec!["en".to_string()],
+        languages: vec![spec.language.to_string()],
     })
 }
 
@@ -225,14 +245,23 @@ fn load_request(backend: &str, model_path: &str, cache_dir: Option<PathBuf>) -> 
 
 /// Refuse a managed model that was loaded using anything outside app storage:
 /// the interpreter, its base Python, or any model file.
+#[cfg(test)]
 fn ensure_inside(base: &Path, loaded: &serde_json::Value) -> Result<(), String> {
+    ensure_worker_paths(base, loaded, false)
+}
+
+fn ensure_worker_paths(
+    base: &Path,
+    loaded: &serde_json::Value,
+    development: bool,
+) -> Result<(), String> {
     let root = std::fs::canonicalize(base).map_err(|e| e.to_string())?;
     let paths = loaded
         .get("paths")
         .and_then(|p| p.as_array())
         .filter(|p| p.len() > 2)
         .ok_or("The worker did not report which files it used")?;
-    for path in paths {
+    for path in paths.iter().skip(if development { 2 } else { 0 }) {
         let path = path.as_str().unwrap_or_default();
         if !std::fs::canonicalize(path).is_ok_and(|p| p.starts_with(&root)) {
             return Err(format!("The model used a path outside app storage: {path}"));
@@ -248,6 +277,7 @@ pub fn validate_managed(
     spec: &managed::ManagedModel,
     base: &Path,
     python: &Path,
+    development: bool,
 ) -> Result<(), String> {
     release_worker();
     let script = write_worker_script()?;
@@ -267,14 +297,14 @@ pub fn validate_managed(
         ),
         LOAD_TIMEOUT,
     )?;
-    ensure_inside(base, &loaded)?;
+    ensure_worker_paths(base, &loaded, development)?;
     let audio = std::env::temp_dir().join(format!("bolai-check-{}.f32", std::process::id()));
     std::fs::write(&audio, worker::f32_bytes(&[0.0; 16_000])).map_err(|e| e.to_string())?;
     let result = proc.call(
         "transcribe",
         serde_json::json!({
             "audio_path": audio.to_string_lossy(),
-            "language": "en",
+            "language": spec.language,
             "task": "transcribe",
         }),
         RUN_TIMEOUT,
@@ -492,17 +522,26 @@ pub fn worker_language(selected: &str) -> Option<String> {
 /// Transcribe 16 kHz mono samples with the selected library model.
 pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     let model = selected(app).ok_or("No library model selected")?;
-    let (backend, runtime_id) = backend_for(&model).ok_or("No worker exists for this model")?;
-    let managed_base = match managed::model(&model.id) {
+    let spec = managed::model(&model.id);
+    let (backend, runtime_id) = spec
+        .map(|spec| (spec.backend, ""))
+        .or_else(|| backend_for(&model))
+        .ok_or("No worker exists for this model")?;
+    let managed_base = match spec {
         Some(_) => Some(managed::base_dir(app)?),
         None => None,
     };
     // The interpreter is re-hashed on every use: a changed one is refused.
-    let (python, runtime_sha, cache_dir) = match &managed_base {
-        Some(base) => {
+    let (python, runtime_sha, cache_dir) = match (&managed_base, spec) {
+        (Some(base), Some(spec)) => {
             let record = managed::installed(base, &model.id)
                 .ok_or("This model is not installed; download it on the Models page")?;
-            let python = managed::runtime_python(base);
+            let python = record.python(spec, base);
+            if record.development_python.is_some()
+                && development_python(app).as_ref() != Some(&python)
+            {
+                return Err("The development Python is no longer approved".into());
+            }
             if store::sha256_file(&python)? != record.python_sha256 {
                 return Err(
                     "The installed runtime changed; remove and download the model again".into(),
@@ -511,7 +550,7 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
             let cache = managed::model_dir(base, &model.id).join("cache");
             (python, record.python_sha256, Some(cache))
         }
-        None => {
+        _ => {
             let reg = load_registry(app)?;
             let rt = reg
                 .runtimes
@@ -540,6 +579,11 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     };
     if need_new {
         *guard = None;
+        if let (Some(base), Some(spec)) = (&managed_base, spec) {
+            if spec.language == "ur" {
+                spec.verify_files(base)?;
+            }
+        }
         let env = managed_base.as_deref().map(managed_env);
         log::info!(
             "Starting speech worker: model {} runtime {}",
@@ -558,7 +602,8 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
             LOAD_TIMEOUT,
         )?;
         if let Some(base) = &managed_base {
-            ensure_inside(base, &loaded)?;
+            let development = development_python(app).as_ref() == Some(&python);
+            ensure_worker_paths(base, &loaded, development)?;
         }
         *guard = Some(Session {
             model_path: model.path.clone(),
@@ -575,7 +620,10 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         "transcribe",
         serde_json::json!({
             "audio_path": audio_path.to_string_lossy(),
-            "language": worker_language(&settings.selected_language),
+            "language": match spec {
+                Some(spec) if spec.language == "ur" => Some("ur".to_string()),
+                _ => worker_language(&settings.selected_language),
+            },
             "task": if settings.translate_to_english { "translate" } else { "transcribe" },
         }),
         RUN_TIMEOUT,
@@ -583,9 +631,14 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     let _ = std::fs::remove_file(&audio_path);
     // Real text from this model and runtime is what "Verified" means.
     let spoke = result.as_ref().is_ok_and(|v| {
-        v.get("text")
-            .and_then(|t| t.as_str())
-            .is_some_and(|t| !t.trim().is_empty())
+        v.get("text").and_then(|t| t.as_str()).is_some_and(|t| {
+            if spec.is_some_and(|spec| spec.language == "ur") {
+                t.chars()
+                    .any(|c| c.is_alphabetic() && matches!(c, '\u{0600}'..='\u{06ff}'))
+            } else {
+                !t.trim().is_empty()
+            }
+        })
     });
     if spoke {
         let recorded = match &managed_base {

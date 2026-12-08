@@ -12,6 +12,7 @@ use super::{
 };
 use crate::audio_toolkit::chunking::Chunker;
 use crate::engine_supervisor::EngineError;
+use crate::language_detection::{LanguageDecision, LanguageSource};
 use crate::managers::audio::create_detector;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
@@ -46,6 +47,30 @@ impl TranscriptionManager {
             return Ok(Some(Transcription {
                 text: String::new(),
                 language: None,
+            }));
+        }
+
+        // The Urdu workers perform model-specific segmentation and decoding.
+        // The bundled batch engine cannot load their checkpoints.
+        if crate::registry::external::selected(&self.app_handle).is_some_and(|model| {
+            crate::managed::model(&model.id).is_some_and(|spec| spec.language == "ur")
+        }) {
+            if !control.proceed() {
+                return Ok(None);
+            }
+            control.progress(0, total);
+            let text = crate::registry::external::transcribe(&self.app_handle, &audio)
+                .map_err(anyhow::Error::msg)?;
+            if !control.proceed() {
+                return Ok(None);
+            }
+            control.progress(total, total);
+            return Ok(Some(Transcription {
+                text,
+                language: Some(LanguageDecision {
+                    language: Some("ur".to_owned()),
+                    source: LanguageSource::Model,
+                }),
             }));
         }
 

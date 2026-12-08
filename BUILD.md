@@ -101,6 +101,18 @@ bun run tauri build
 
 This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
 
+### Reusing a local Urdu ASR runtime in a Windows debug build
+
+The three ONNX models can reuse an approved Python executable. Approve the
+interpreter in Library, then set `BOLAI_DEV_ASR_PYTHON` to its absolute path
+before launching the debug build. Optionally set `BOLAI_DEV_ASR_MODELS` to the
+parent folder of the four model folders. BOL AI copies only files that match
+the catalogue hashes and downloads the rest. It uses its managed runtime if
+the approved Python fails the model check. ESPnet uses a separate managed
+runtime because its PyTorch and Python requirements differ.
+
+Windows x64 release builds provision their runtimes from the Models page.
+
 ## Linux Install (from source)
 
 The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.

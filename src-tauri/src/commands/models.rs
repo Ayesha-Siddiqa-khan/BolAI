@@ -91,6 +91,9 @@ pub fn set_managed_storage_dir(app_handle: AppHandle, path: Option<String>) -> R
         }
     }
     let mut settings = get_settings(&app_handle);
+    if settings.managed_storage_dir == path {
+        return Ok(());
+    }
     settings.managed_storage_dir = path;
     write_settings(&app_handle, settings);
     app_handle

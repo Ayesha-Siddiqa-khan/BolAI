@@ -26,7 +26,7 @@ impl ModelManager {
             bail!("{} can only be installed on Windows x64 for now", spec.name);
         }
         let base = managed::base_dir(&self.app_handle).map_err(|e| anyhow!(e))?;
-        if managed::installed(&base, id).is_some() {
+        if managed::is_installed(&self.app_handle, id) {
             return self.finish_managed(id);
         }
 
@@ -90,7 +90,16 @@ impl ModelManager {
         base: &Path,
         token: &CancellationToken,
     ) -> Result<bool> {
-        let need_runtime = !base.join("runtimes").join("runtime.ok").is_file();
+        let can_reuse_dev = matches!(spec.runtime, managed::Runtime::UrduOnnx);
+        let dev_python = can_reuse_dev
+            .then(|| crate::registry::external::development_python(&self.app_handle))
+            .flatten();
+        let dev_models = (cfg!(debug_assertions) && spec.language == "ur")
+            .then(|| std::env::var_os("BOLAI_DEV_ASR_MODELS"))
+            .flatten()
+            .and_then(|root| fs::canonicalize(PathBuf::from(root)).ok());
+        let need_runtime =
+            !spec.runtime.marker(base).is_file() || !spec.runtime.python(base).is_file();
         let needed = spec.weight_bytes()
             + if need_runtime {
                 managed::RUNTIME_ESTIMATE + managed::INSTALL_HEADROOM
@@ -121,6 +130,9 @@ impl ModelManager {
         let target = managed::model_dir(base, spec.id);
         let mut offset = 0;
         for file in spec.files {
+            if token.is_cancelled() {
+                return Ok(false);
+            }
             let progress = ProgressTarget {
                 model_id: spec.id.to_string(),
                 offset,
@@ -128,20 +140,50 @@ impl ModelManager {
             };
             let done = target.join(file.path);
             let partial = staging.join(file.path);
-            if !done.is_file() {
+            let expected = file.sha256;
+            let reusable = if done.is_file() && spec.language == "ur" {
+                let path = done.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::registry::store::sha256_file(&path).is_ok_and(|hash| hash == expected)
+                })
+                .await?
+            } else {
+                done.is_file()
+            };
+            if !reusable {
+                if done.is_file() {
+                    fs::remove_file(&done)?;
+                }
                 fs::create_dir_all(partial.parent().context("no parent")?)?;
-                let outcome = self
-                    .download_http_resumable(
-                        &progress,
-                        &file.url(),
-                        &partial,
-                        Some(file.size),
-                        Some(file.sha256),
-                        token,
-                    )
-                    .await?;
-                if matches!(outcome, HttpDownloadOutcome::Cancelled) {
-                    return Ok(false);
+                let reused = if let Some(source) = dev_models.as_ref().and_then(|root| {
+                    fs::canonicalize(root.join(spec.id).join(file.path))
+                        .ok()
+                        .filter(|path| path.starts_with(root))
+                }) {
+                    let partial = partial.clone();
+                    tokio::task::spawn_blocking(move || {
+                        matches!(fs::copy(source, &partial), Ok(bytes) if bytes == file.size)
+                            && crate::registry::store::sha256_file(&partial)
+                                .is_ok_and(|hash| hash == file.sha256)
+                    })
+                    .await?
+                } else {
+                    false
+                };
+                if !reused {
+                    let outcome = self
+                        .download_http_resumable(
+                            &progress,
+                            &file.url(),
+                            &partial,
+                            Some(file.size),
+                            Some(file.sha256),
+                            token,
+                        )
+                        .await?;
+                    if matches!(outcome, HttpDownloadOutcome::Cancelled) {
+                        return Ok(false);
+                    }
                 }
                 fs::create_dir_all(done.parent().context("no parent")?)?;
                 fs::rename(&partial, &done)?;
@@ -157,29 +199,34 @@ impl ModelManager {
             }
         }
 
-        if need_runtime && !self.install_runtime(spec, base, total, token).await? {
-            return Ok(false);
+        let mut development_python = None;
+        if let Some(python) = dev_python {
+            match self.check_managed(spec, base, &python, true).await {
+                Ok(()) => development_python = Some(python),
+                Err(err) => info!("Using BOL AI's runtime after the shared Python failed: {err}"),
+            }
+        }
+        if development_python.is_none() {
+            if need_runtime && !self.install_runtime(spec, base, total, token).await? {
+                return Ok(false);
+            }
+            if token.is_cancelled() {
+                return Ok(false);
+            }
+            self.check_managed(spec, base, &spec.runtime.python(base), false)
+                .await?;
         }
         if token.is_cancelled() {
             return Ok(false);
         }
 
-        // Load the model and run it once before calling it installed.
-        let _ = self.app_handle.emit("model-verification-started", spec.id);
-        let python = managed::runtime_python(base);
-        let (check_base, check_python) = (base.to_path_buf(), python.clone());
-        let checked = tokio::task::spawn_blocking(move || {
-            crate::registry::external::validate_managed(spec, &check_base, &check_python)
-        })
-        .await?;
-        let _ = self
-            .app_handle
-            .emit("model-verification-completed", spec.id);
-        checked.map_err(|e| anyhow!("The model did not run after installing: {e}"))?;
-
+        let python = development_python
+            .clone()
+            .unwrap_or_else(|| spec.runtime.python(base));
         let record = managed::Installed {
             revision: spec.revision.to_string(),
             python_sha256: crate::registry::store::sha256_file(&python).map_err(|e| anyhow!(e))?,
+            development_python,
         };
         fs::write(
             target.join("installed.json"),
@@ -188,6 +235,25 @@ impl ModelManager {
         let _ = fs::remove_dir_all(&staging);
         info!("Installed managed model {}", spec.id);
         Ok(true)
+    }
+
+    async fn check_managed(
+        &self,
+        spec: &'static ManagedModel,
+        base: &Path,
+        python: &Path,
+        development: bool,
+    ) -> Result<()> {
+        let _ = self.app_handle.emit("model-verification-started", spec.id);
+        let (base, python) = (base.to_path_buf(), python.to_path_buf());
+        let checked = tokio::task::spawn_blocking(move || {
+            crate::registry::external::validate_managed(spec, &base, &python, development)
+        })
+        .await;
+        let _ = self
+            .app_handle
+            .emit("model-verification-completed", spec.id);
+        checked?.map_err(|e| anyhow!("The model did not run after installing: {e}"))
     }
 
     /// The shared CPU runtime: pinned `uv`, a private CPython and hash-locked
@@ -206,7 +272,9 @@ impl ModelManager {
         fs::create_dir_all(&uv_dir)?;
         fs::create_dir_all(&downloads)?;
 
-        if !uv.is_file() {
+        if !crate::registry::store::sha256_file(&uv)
+            .is_ok_and(|hash| hash == managed::UV_EXE_SHA256)
+        {
             let archive = downloads.join("uv.zip");
             let progress = ProgressTarget {
                 model_id: spec.id.to_string(),
@@ -240,21 +308,30 @@ impl ModelManager {
             }
             // Accept the archive with or without a top-level folder.
             let nested = uv_dir.join("uv-x86_64-pc-windows-msvc").join("uv.exe");
-            if !uv.is_file() && nested.is_file() {
+            if nested.is_file() {
+                if uv.is_file() {
+                    fs::remove_file(&uv)?;
+                }
                 fs::rename(nested, &uv)?;
             }
-            if !uv.is_file() {
-                bail!("The uv download did not contain uv.exe");
+            if crate::registry::store::sha256_file(&uv).map_err(|e| anyhow!(e))?
+                != managed::UV_EXE_SHA256
+            {
+                bail!("The managed runtime installer could not be verified");
             }
         }
 
-        let venv = managed::runtime_dir(base);
+        let venv = spec.runtime.dir(base);
+        let marker = spec.runtime.marker(base);
+        if marker.is_file() {
+            fs::remove_file(&marker)?;
+        }
         // A half-built environment from an earlier attempt is rebuilt.
         if venv.exists() {
             fs::remove_dir_all(&venv)?;
         }
-        let lock = downloads.join("requirements.lock");
-        fs::write(&lock, managed::LOCK)?;
+        let lock = downloads.join(format!("{}-requirements.lock", spec.id));
+        fs::write(&lock, spec.runtime.lock())?;
         let (cache, own_cache) = managed::uv_cache_dir(base);
 
         let uv_command = |args: &[&std::ffi::OsStr]| {
@@ -279,41 +356,38 @@ impl ModelManager {
             cmd
         };
         let os = std::ffi::OsStr::new;
-        let python = managed::runtime_python(base);
+        let python = spec.runtime.python(base);
+        let version = spec.runtime.python_version();
+        let mut dependencies = uv_command(&[
+            os("pip"),
+            os("install"),
+            os("--python"),
+            python.as_os_str(),
+            os("--require-hashes"),
+            os("--only-binary"),
+            os(":all:"),
+            os("-r"),
+            lock.as_os_str(),
+        ]);
+        if matches!(spec.runtime, managed::Runtime::Espnet) {
+            dependencies.args(["--index", "https://download.pytorch.org/whl/cpu"]);
+        }
         let steps = [
             (
                 "install Python",
                 uv_command(&[
                     os("python"),
                     os("install"),
-                    os(managed::PYTHON_VERSION),
+                    os(version),
                     os("--no-bin"),
                     os("--no-registry"),
                 ]),
             ),
             (
                 "create the environment",
-                uv_command(&[
-                    os("venv"),
-                    os("--python"),
-                    os(managed::PYTHON_VERSION),
-                    venv.as_os_str(),
-                ]),
+                uv_command(&[os("venv"), os("--python"), os(version), venv.as_os_str()]),
             ),
-            (
-                "install the inference engine",
-                uv_command(&[
-                    os("pip"),
-                    os("install"),
-                    os("--python"),
-                    python.as_os_str(),
-                    os("--require-hashes"),
-                    os("--only-binary"),
-                    os(":all:"),
-                    os("-r"),
-                    lock.as_os_str(),
-                ]),
-            ),
+            ("install the inference engine", dependencies),
         ];
         for (what, command) in steps {
             if !self
@@ -323,7 +397,7 @@ impl ModelManager {
                 return Ok(false);
             }
         }
-        fs::write(runtimes.join("runtime.ok"), managed::PYTHON_VERSION)?;
+        fs::write(marker, version)?;
         // BOL AI's own wheel cache is only needed while installing. The user's
         // shared cache is kept, so the next install reuses it.
         if own_cache {
@@ -358,7 +432,10 @@ impl ModelManager {
             .with_context(|| format!("Could not {what}"))?;
         let output = child.wait_with_output();
         tokio::pin!(output);
-        let runtimes = base.join("runtimes");
+        let runtime_dir = managed::model(id)
+            .context("Unknown managed model")?
+            .runtime
+            .dir(base);
         let weights = total.saturating_sub(managed::RUNTIME_ESTIMATE);
         // The cache may be the user's large shared one, so only growth counts.
         let cache_dir = cache.to_path_buf();
@@ -380,7 +457,7 @@ impl ModelManager {
                     bail!("Could not {what}: {tail}");
                 }
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                    let dir = runtimes.clone();
+                    let dir = runtime_dir.clone();
                     let cached = cache_dir.clone();
                     let (runtime, cache_now) = tokio::task::spawn_blocking(move || {
                         (managed::dir_size(&dir), managed::dir_size(&cached))

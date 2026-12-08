@@ -1319,7 +1319,7 @@ impl ModelManager {
 
     /// The models BOL AI installs itself, offered like any catalogue entry.
     fn seed_managed_models(models: &mut HashMap<String, ModelInfo>) {
-        for spec in crate::managed::MODELS {
+        for spec in crate::managed::models() {
             models.insert(
                 spec.id.to_string(),
                 ModelInfo {
@@ -1336,7 +1336,7 @@ impl ModelManager {
                     speed_score: 0.0,
                     supports_translation: false,
                     is_recommended: false,
-                    supported_languages: vec!["en".to_string()],
+                    supported_languages: vec![spec.language.to_string()],
                     supports_language_selection: false,
                     is_custom: false,
                     supports_streaming: false,

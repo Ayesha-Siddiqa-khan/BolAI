@@ -1090,6 +1090,7 @@
     }
   },
   "managedModels": {
+    "urduSection": "Model Urdu yang Direkomendasikan",
     "section": "Recommended lightweight English models",
     "aboutTitle": "Model Licences and Third-Party Acknowledgements",
     "acceptAndDownload": "Accept and download",

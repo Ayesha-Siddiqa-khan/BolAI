@@ -1090,6 +1090,7 @@
     }
   },
   "managedModels": {
+    "urduSection": "추천 우르두어 모델",
     "section": "Recommended lightweight English models",
     "aboutTitle": "Model Licences and Third-Party Acknowledgements",
     "acceptAndDownload": "Accept and download",

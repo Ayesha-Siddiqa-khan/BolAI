@@ -33,6 +33,8 @@ pub struct ManagedModel {
     pub permitted_use: &'static str,
     pub licence_url: &'static str,
     pub files: &'static [RemoteFile],
+    pub language: &'static str,
+    pub runtime: Runtime,
 }
 
 const PHONON_REPO: &str = "FermionResearch/Phonon-2.5-English";
@@ -73,12 +75,16 @@ macro_rules! parakeet {
     };
 }
 
-pub const MODELS: &[ManagedModel] = &[
+mod urdu;
+
+const ENGLISH_MODELS: &[ManagedModel] = &[
     ManagedModel {
         id: "phonon-2.5-english",
         name: "Phonon 2.5 English",
         description: "Lightweight English dictation on the CPU. CC BY 4.0.",
         backend: "fermion",
+        language: "en",
+        runtime: Runtime::English,
         revision: PHONON_REV,
         licence: "CC BY 4.0",
         runtime_licence: "Apache-2.0 (Fermion engine)",
@@ -100,6 +106,8 @@ pub const MODELS: &[ManagedModel] = &[
         name: "Underdog Bark 3.0 Clean",
         description: "English dictation with speech clean-up. Non-commercial use only (CC BY-NC 4.0).",
         backend: "bark",
+        language: "en",
+        runtime: Runtime::English,
         revision: BARK_REV,
         licence: "CC BY-NC 4.0",
         runtime_licence: "See About: runtime components",
@@ -132,9 +140,61 @@ pub const UV_URL: &str =
     "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-x86_64-pc-windows-msvc.zip";
 pub const UV_SIZE: u64 = 15_529_884;
 pub const UV_SHA256: &str = "529e78a9cec6cd7e3e014f7ecd8bda0c113969d4ed0f2efeedb85c30943325b8";
+pub const UV_EXE_SHA256: &str = "03fa174894b9d0cbe08762d40d1c2c64d10e875bd56f1a1e334ee1e00d60cdbe";
 pub const PYTHON_VERSION: &str = "3.11.15";
 /// Hash-locked Windows x64 dependencies of the shared runtime.
 pub const LOCK: &str = include_str!("../resources/managed/requirements-win64.lock");
+
+#[derive(Clone, Copy)]
+pub enum Runtime {
+    English,
+    UrduOnnx,
+    Espnet,
+}
+
+impl Runtime {
+    fn name(self) -> &'static str {
+        match self {
+            Self::English => "asr",
+            Self::UrduOnnx => "asr-urdu-onnx",
+            Self::Espnet => "asr-espnet",
+        }
+    }
+
+    pub fn python_version(self) -> &'static str {
+        match self {
+            Self::Espnet => "3.12.13",
+            _ => PYTHON_VERSION,
+        }
+    }
+
+    pub fn lock(self) -> &'static str {
+        match self {
+            Self::English => LOCK,
+            Self::UrduOnnx => {
+                include_str!("../resources/managed/requirements-urdu-onnx-win64.lock")
+            }
+            Self::Espnet => {
+                include_str!("../resources/managed/requirements-urdu-espnet-win64.lock")
+            }
+        }
+    }
+
+    pub fn marker(self, base: &Path) -> PathBuf {
+        match self {
+            Self::English => base.join("runtimes").join("runtime.ok"),
+            _ => self.dir(base).join("runtime.ok"),
+        }
+    }
+
+    pub fn dir(self, base: &Path) -> PathBuf {
+        base.join("runtimes").join(self.name())
+    }
+
+    pub fn python(self, base: &Path) -> PathBuf {
+        self.dir(base).join("Scripts").join("python.exe")
+    }
+}
 
 /// Rough installed size of the shared runtime, for the progress bar and the
 /// disk check. The real size is reported after installation.
@@ -142,13 +202,32 @@ pub const RUNTIME_ESTIMATE: u64 = 1_300_000_000;
 /// Extra room for the download cache while installing, removed afterwards.
 pub const INSTALL_HEADROOM: u64 = 1_200_000_000;
 
+pub fn models() -> impl Iterator<Item = &'static ManagedModel> {
+    ENGLISH_MODELS.iter().chain(urdu::MODELS)
+}
+
 pub fn model(id: &str) -> Option<&'static ManagedModel> {
-    MODELS.iter().find(|m| m.id == id)
+    models().find(|m| m.id == id)
 }
 
 impl ManagedModel {
     pub fn weight_bytes(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
+    }
+
+    pub fn verify_files(&self, base: &Path) -> Result<(), String> {
+        let root = std::fs::canonicalize(base).map_err(|e| e.to_string())?;
+        for file in self.files {
+            let path = model_dir(base, self.id).join(file.path);
+            let canonical =
+                std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", file.path))?;
+            if !canonical.starts_with(&root)
+                || crate::registry::store::sha256_file(&canonical)? != file.sha256
+            {
+                return Err(format!("Model file failed verification: {}", file.path));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -177,14 +256,6 @@ pub fn model_dir(base: &Path, id: &str) -> PathBuf {
     base.join("models").join(id)
 }
 
-pub fn runtime_dir(base: &Path) -> PathBuf {
-    base.join("runtimes").join("asr")
-}
-
-pub fn runtime_python(base: &Path) -> PathBuf {
-    runtime_dir(base).join("Scripts").join("python.exe")
-}
-
 /// The uv package cache the runtime install writes wheels into. It reuses the
 /// user's own cache (`UV_CACHE_DIR`, else uv's default `%LOCALAPPDATA%\uv\cache`)
 /// so wheels already downloaded are not fetched again. The bool is true only for
@@ -205,17 +276,40 @@ pub struct Installed {
     pub revision: String,
     /// SHA-256 of the runtime's `python.exe`, re-checked before every start.
     pub python_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development_python: Option<PathBuf>,
+}
+
+impl Installed {
+    pub fn python(&self, spec: &ManagedModel, base: &Path) -> PathBuf {
+        self.development_python
+            .clone()
+            .unwrap_or_else(|| spec.runtime.python(base))
+    }
 }
 
 pub fn installed(base: &Path, id: &str) -> Option<Installed> {
     let spec = model(id)?;
     let text = std::fs::read_to_string(model_dir(base, id).join("installed.json")).ok()?;
     let record: Installed = serde_json::from_str(&text).ok()?;
-    (record.revision == spec.revision && runtime_python(base).is_file()).then_some(record)
+    (record.revision == spec.revision
+        && record.python(spec, base).is_file()
+        && (spec.language != "ur"
+            || spec.files.iter().all(|file| {
+                std::fs::metadata(model_dir(base, id).join(file.path))
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+            })))
+    .then_some(record)
 }
 
 pub fn is_installed(app: &AppHandle, id: &str) -> bool {
-    base_dir(app).is_ok_and(|base| installed(&base, id).is_some())
+    base_dir(app).is_ok_and(|base| {
+        installed(&base, id).is_some_and(|record| {
+            record.development_python.as_ref().is_none_or(|python| {
+                crate::registry::external::development_python(app).as_ref() == Some(python)
+            })
+        })
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -329,9 +423,13 @@ pub struct ManagedModelDetails {
 pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String> {
     let spec = model(id).ok_or("Unknown model")?;
     let base = base_dir(app)?;
-    let python = runtime_python(&base);
+    let record = installed(&base, id);
+    let python = record.as_ref().map_or_else(
+        || spec.runtime.python(&base),
+        |record| record.python(spec, &base),
+    );
     let measured = python.is_file();
-    let runtime_size = dir_size(&base.join("runtimes"));
+    let runtime_size = dir_size(&spec.runtime.dir(&base));
     let model_size = dir_size(&model_dir(&base, id));
     Ok(ManagedModelDetails {
         id: id.to_string(),
@@ -341,9 +439,14 @@ pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String>
         permitted_use: spec.permitted_use.to_string(),
         licence_url: spec.licence_url.to_string(),
         licence_accepted: licence_accepted(app, id),
-        installed: installed(&base, id).is_some(),
+        installed: is_installed(app, id),
         verified: model_dir(&base, id).join("verified").is_file(),
-        installed_bytes: (model_size + runtime_size) as f64,
+        installed_bytes: (model_size
+            + if installed(&base, id).is_some() {
+                runtime_size
+            } else {
+                0
+            }) as f64,
         weight_bytes: spec.weight_bytes() as f64,
         runtime_bytes: if measured {
             runtime_size as f64
@@ -366,7 +469,7 @@ pub fn remove(base: &Path, id: &str) -> std::io::Result<()> {
     };
     gone(model_dir(base, id))?;
     gone(base.join("downloads").join(id))?;
-    if MODELS.iter().all(|m| installed(base, m.id).is_none()) {
+    if models().all(|m| installed(base, m.id).is_none()) {
         gone(base.join("runtimes"))?;
         gone(base.join("downloads"))?;
     }
@@ -379,7 +482,7 @@ mod tests {
 
     #[test]
     fn every_file_is_pinned_and_hashed() {
-        for m in MODELS {
+        for m in models() {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64, "{}", f.name);
                 assert_eq!(f.revision.len(), 40, "{}", f.name);
@@ -394,13 +497,15 @@ mod tests {
     fn shared_runtime_survives_while_another_model_needs_it() {
         let t = tempfile::tempdir().unwrap();
         let base = t.path();
-        std::fs::create_dir_all(runtime_python(base).parent().unwrap()).unwrap();
-        std::fs::write(runtime_python(base), b"x").unwrap();
-        for m in MODELS {
+        let python = Runtime::English.python(base);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"x").unwrap();
+        for m in ENGLISH_MODELS {
             std::fs::create_dir_all(model_dir(base, m.id)).unwrap();
             let record = Installed {
                 revision: m.revision.into(),
                 python_sha256: "h".into(),
+                development_python: None,
             };
             std::fs::write(
                 model_dir(base, m.id).join("installed.json"),
@@ -408,9 +513,9 @@ mod tests {
             )
             .unwrap();
         }
-        remove(base, MODELS[0].id).unwrap();
-        assert!(runtime_python(base).is_file());
-        remove(base, MODELS[1].id).unwrap();
-        assert!(!runtime_python(base).exists());
+        remove(base, ENGLISH_MODELS[0].id).unwrap();
+        assert!(python.is_file());
+        remove(base, ENGLISH_MODELS[1].id).unwrap();
+        assert!(!python.exists());
     }
 }

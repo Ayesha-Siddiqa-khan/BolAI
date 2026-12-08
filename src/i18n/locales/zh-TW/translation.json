@@ -1090,6 +1090,7 @@
     }
   },
   "managedModels": {
+    "urduSection": "推薦的烏爾都語模型",
     "section": "Recommended lightweight English models",
     "aboutTitle": "Model Licences and Third-Party Acknowledgements",
     "acceptAndDownload": "Accept and download",

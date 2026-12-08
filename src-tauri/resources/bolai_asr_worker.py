@@ -16,7 +16,9 @@ Audio is a raw little-endian float32 mono 16 kHz file.
 """
 import json
 import os
+import re
 import sys
+import tempfile
 
 # Keep the real stdout private for protocol lines; anything a library prints
 # to "stdout" goes to stderr instead. json.dumps escapes non-ASCII by default,
@@ -78,39 +80,100 @@ class FasterWhisperBackend:
 
 
 class SherpaTransducerBackend:
-    """Offline transducer models (encoder/decoder/joiner + tokens.txt), e.g. NeMo Parakeet."""
+    """Transducer models (encoder/decoder/joiner + tokens.txt) through sherpa-onnx.
+
+    Covers offline NeMo exports (e.g. Parakeet) and streaming ones (e.g.
+    Zipformer), which are fed the whole recording at once.
+    """
 
     name = "sherpa_transducer"
 
     def __init__(self, model_path, device):
         import sherpa_onnx  # imported lazily, inside the approved environment
 
-        def pick(*names):
-            for n in names:
-                p = os.path.join(model_path, n)
-                if os.path.isfile(p):
-                    return p
-            raise FileNotFoundError("none of %s in %s" % (names, model_path))
-
-        self.recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=pick("encoder.int8.onnx", "encoder.onnx"),
-            decoder=pick("decoder.int8.onnx", "decoder.onnx"),
-            joiner=pick("joiner.int8.onnx", "joiner.onnx"),
-            tokens=pick("tokens.txt"),
+        encoder = find_part(model_path, "encoder", ".onnx")
+        files = dict(
+            encoder=encoder,
+            decoder=find_part(model_path, "decoder", ".onnx"),
+            joiner=find_part(model_path, "joiner", ".onnx"),
+            tokens=find_part(model_path, "tokens", ".txt"),
             num_threads=max(1, (os.cpu_count() or 2) // 2),
             sample_rate=16000,
             decoding_method="greedy_search",
             provider="cpu",
-            model_type="nemo_transducer",
         )
+        self.files = [files[key] for key in ("encoder", "decoder", "joiner", "tokens")]
+        # Decided from the encoder's own metadata: giving sherpa-onnx the wrong
+        # kind of model can end the process instead of raising.
+        self.streaming = is_streaming(encoder)
+        if self.streaming:
+            self.recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(**files)
+        else:
+            self.recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                model_type="nemo_transducer", **files
+            )
         self.device = "cpu"
 
     def transcribe(self, audio, language, task):
         # The language is fixed by the model; `language` and `task` are ignored.
         stream = self.recognizer.create_stream()
         stream.accept_waveform(16000, audio)
-        self.recognizer.decode_stream(stream)
-        return stream.result.text.strip(), None
+        if not self.streaming:
+            self.recognizer.decode_stream(stream)
+            return stream.result.text.strip(), None
+        import numpy as np
+
+        # Trailing silence pushes the last words through the chunked encoder.
+        stream.accept_waveform(16000, np.zeros(32000, dtype="float32"))
+        stream.input_finished()
+        while self.recognizer.is_ready(stream):
+            self.recognizer.decode_stream(stream)
+        text = self.recognizer.get_result(stream).strip()
+        # Multilingual exports open with a language tag such as "ur>".
+        return re.sub(r"<(?:hi|ta|te|ur)>|^(?:hi|ta|te|ur)>", "", text).strip(), None
+
+
+class LekhanBackend(SherpaTransducerBackend):
+    """The publisher's 640 ms streaming INT8 export with its Urdu joiner."""
+
+    def __init__(self, model_path, device):
+        super().__init__(os.path.join(model_path, "640ms"), device)
+
+
+def find_part(model_path, part, ext):
+    """The `<part>*<ext>` file of a transducer package, int8 first.
+
+    Looks in the folder itself, then the `onnx/` and `tokenizer/` sub-folders.
+    """
+    for sub in ("", "onnx", "tokenizer"):
+        d = os.path.join(model_path, sub)
+        if not os.path.isdir(d):
+            continue
+        names = sorted(
+            n for n in os.listdir(d) if n.startswith(part) and n.endswith(ext)
+        )
+        if not names:
+            continue
+        # Plain name first, then the language-independent variant; never let
+        # the int8 preference pick one language over those.
+        for want in (part + ".int8" + ext, part + ext, part + "-auto.int8" + ext, part + "-auto" + ext):
+            if want in names:
+                return os.path.join(d, want)
+        names = [n for n in names if ".int8." in n] or names
+        if len(names) > 1:
+            raise RuntimeError("several %s files in %s: %s" % (part, d, ", ".join(names)))
+        return os.path.join(d, names[0])
+    raise FileNotFoundError("no %s*%s in %s" % (part, ext, model_path))
+
+
+def is_streaming(encoder):
+    """Streaming exports record their chunk length in the ONNX metadata."""
+    import mmap
+
+    with open(encoder, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        # icefall exports, then NeMo cache-aware ones.
+        keys = (b"decode_chunk_len", b"cache_last_channel_dim1")
+        return any(m.find(k) >= 0 for k in keys)
 
 
 class OnnxAsrBackend:
@@ -133,6 +196,12 @@ class OnnxAsrBackend:
             quantization=quant,
             providers=["CPUExecutionProvider"],
         )
+        self.files = [
+            os.path.join(model_path, name) for name in (
+                "config.json", "vocab.txt", "model.int8.onnx" if quant else "model.onnx"
+            )
+            if os.path.isfile(os.path.join(model_path, name))
+        ]
         self.device = "cpu"
 
     def transcribe(self, audio, language, task):
@@ -298,10 +367,8 @@ class BarkBackend:
 class CanaryOnnxBackend:
     """Indic Transcribe Core (Canary encoder-decoder, two ONNX files), CPU only.
 
-    Audio -> 128-bin log-mel (NeMo style) -> encoder -> greedy decoding with
-    the decoder (no cache: the whole sequence is fed every step). Token text
-    comes from bodhan_vocab.json; no SentencePiece is needed. Written from the
-    model's published configuration; verify with a real dictation.
+    Matches Bodhan's IndicTranscribe feature extraction and silence-aware
+    segmentation. The ONNX decoder receives the whole prefix on each step.
     """
 
     name = "canary_onnx"
@@ -329,25 +396,38 @@ class CanaryOnnxBackend:
                     return p
             raise FileNotFoundError("none of %s in %s" % (names, base))
 
-        with open(pick(mdir, "bodhan_vocab.json"), encoding="utf-8") as f:
+        vocab_file = pick(mdir, "bodhan_vocab.json")
+        tokenizer = pick(cdir, "tokenizer_config.json")
+        encoder = pick(mdir, "encoder.onnx", "encoder_fp32.onnx")
+        decoder = pick(mdir, "decoder.onnx")
+        # The older local FP32 export has only 65 relative-position frames
+        # after 8x subsampling. The pinned INT8 graph computes them dynamically.
+        self.chunk_limit = 5 if os.path.basename(encoder) == "encoder_fp32.onnx" else 25
+        self.files = [vocab_file, tokenizer, encoder, decoder]
+        with open(vocab_file, encoding="utf-8") as f:
             self.vocab = json.load(f)
-        with open(pick(cdir, "tokenizer_config.json"), encoding="utf-8") as f:
+        with open(tokenizer, encoding="utf-8") as f:
             tok = json.load(f)
         self.prompts = tok["prompt_ids_by_lang"]
         self.eos = {int(tok.get("eos_id", 3)), int(tok.get("pad_id", 2))}
         self.special_end = int(tok["layout"]["spl_tokens"][1])
+        self.max_length = 1024
+        generation = os.path.join(cdir, "generation_config.json")
+        if os.path.isfile(generation):
+            with open(generation, encoding="utf-8") as f:
+                config = json.load(f)
+            self.eos = set(config["eos_token_id"])
+            self.max_length = config["max_length"]
+            self.files.append(generation)
         so = ort.SessionOptions()
-        so.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+        so.intra_op_num_threads = min(8, os.cpu_count() or 2)
         prov = ["CPUExecutionProvider"]
-        self.enc = ort.InferenceSession(
-            pick(mdir, "encoder.onnx", "encoder_fp32.onnx"), so, providers=prov
-        )
-        self.dec = ort.InferenceSession(pick(mdir, "decoder.onnx"), so, providers=prov)
+        self.enc = ort.InferenceSession(encoder, so, providers=prov)
+        self.dec = ort.InferenceSession(decoder, so, providers=prov)
         self.device = "cpu"
         self.np = np
         self.filters = self._mel_filters(np)
-        n = np.arange(self.WIN)
-        self.window = (0.5 - 0.5 * np.cos(2 * np.pi * n / (self.WIN - 1))).astype("float32")
+        self.window = np.hanning(self.WIN).astype("float32")
 
     def _mel_filters(self, np):
         # Slaney-scale mel filterbank with Slaney area normalisation (librosa default).
@@ -379,21 +459,19 @@ class CanaryOnnxBackend:
         np = self.np
         x = audio.astype("float32")
         x = np.concatenate([x[:1], x[1:] - 0.97 * x[:-1]])
-        seq_len = max(1, len(x) // self.HOP)
         pad = self.N_FFT // 2
-        xp = np.pad(x, (pad, pad))  # centred, zero padded (torch.stft center=True)
+        xp = np.pad(x, (pad, pad), mode="reflect")
         n_frames = 1 + (len(xp) - self.N_FFT) // self.HOP
         win = np.zeros(self.N_FFT, dtype="float32")
         off = (self.N_FFT - self.WIN) // 2
         win[off : off + self.WIN] = self.window
         idx = np.arange(self.N_FFT)[None, :] + self.HOP * np.arange(n_frames)[:, None]
         spec = np.abs(np.fft.rfft(xp[idx] * win[None, :], axis=1)) ** 2
-        mel = np.log(spec @ self.filters.T + 2.0**-24)  # [frames, mels]
-        mel = mel[:seq_len]
+        mel = np.log(spec.astype("float32") @ self.filters.T + 2.0**-24)
         mean = mel.mean(axis=0, keepdims=True)
-        std = mel.std(axis=0, ddof=1, keepdims=True) if seq_len > 1 else np.ones_like(mean)
+        std = mel.std(axis=0, ddof=1, keepdims=True)
         mel = (mel - mean) / (std + 1e-5)
-        return mel.T[None, :, :].astype("float32")  # [1, mels, T]
+        return np.ascontiguousarray(mel.T[None, :, :])
 
     def _text(self, ids):
         out = []
@@ -414,17 +492,43 @@ class CanaryOnnxBackend:
         return "".join(out).strip()
 
     def transcribe(self, audio, language, task):
-        np = self.np
         lang = (language or "en").split("-")[0].lower()
         prompt = self.prompts.get(lang)
         if prompt is None:
             raise ValueError("this model has no prompt for language %r" % lang)
-        if len(audio) < 1600:
-            return "", lang
+        text = (
+            self._decode(chunk, prompt)
+            for chunk in speech_chunks(
+                audio, self.np,
+                threshold=5 if self.chunk_limit == 5 else 45,
+                maximum=self.chunk_limit,
+            )
+            if len(chunk)
+        )
+        return " ".join(filter(None, text)), lang
+
+    def _decode(self, audio, prompt):
+        np = self.np
+        if len(audio) < 16000:
+            pad = 16000 - len(audio)
+            audio = np.pad(audio, (pad // 2, pad - pad // 2))
         feats = self._features(audio)
-        hidden = self.enc.run(None, {"feats": feats})[0]
+        encoder_inputs = {}
+        for spec in self.enc.get_inputs():
+            if spec.type == "tensor(float)" and len(spec.shape) == 3:
+                if spec.shape[1] == self.MELS:
+                    encoder_inputs[spec.name] = feats
+                elif spec.shape[2] == self.MELS:
+                    encoder_inputs[spec.name] = np.ascontiguousarray(feats.transpose(0, 2, 1))
+                else:
+                    raise ValueError("unexpected encoder feature shape: %r" % spec.shape)
+            elif spec.type == "tensor(int64)" and len(spec.shape) == 1:
+                encoder_inputs[spec.name] = np.array([feats.shape[2]], dtype="int64")
+            else:
+                raise ValueError("unexpected encoder input: %s" % spec.name)
+        hidden = self.enc.run(None, encoder_inputs)[0]
         ids = list(prompt)
-        limit = min(448, len(prompt) + 8 + int(len(audio) / 16000 * 12))
+        limit = min(self.max_length, hidden.shape[1] + 50) + 1
         while len(ids) < limit:
             logits = self.dec.run(
                 None,
@@ -437,10 +541,86 @@ class CanaryOnnxBackend:
             if nxt in self.eos:
                 break
             ids.append(nxt)
-        return self._text(ids[len(prompt) :]), lang
+        return self._text(ids[len(prompt) :])
+
+
+def speech_chunks(audio, np, threshold, maximum=25):
+    """Bodhan split policy: cut at the last pause in each 15–25 s window."""
+    rate = 16000
+    if len(audio) <= threshold * rate:
+        yield audio
+        return
+    hop = 160
+    frames = np.lib.stride_tricks.sliding_window_view(audio, 400)[::hop]
+    db = 10 * np.log10(np.maximum((frames**2).mean(axis=1), 1e-12))
+    quiet = db < min(np.percentile(db, 10) + 8, db.max() - 20)
+    edges = np.flatnonzero(np.diff(quiet.astype("int8"), prepend=0, append=0))
+    pauses = [
+        ((a + b) // 2) * hop for a, b in zip(edges[::2], edges[1::2]) if b - a >= 20
+    ]
+    start = 0
+    minimum = min(15, maximum * 0.6) * rate
+    # Bodhan merges a short tail. Leave room for it only on dynamic exports.
+    limit = (maximum + (2 if maximum == 25 else 0)) * rate
+    while len(audio) - start > limit:
+        end = start + maximum * rate
+        near_end = [p for p in pauses if start + minimum <= p <= end]
+        earlier = [p for p in pauses if start + rate // 2 < p <= end]
+        cut = (near_end or earlier or [end])[-1]
+        yield audio[start:cut]
+        start = cut
+    yield audio[start:]
+
+
+class EspnetBackend:
+    """Native ESPnet2 joint CTC/attention inference with the publisher's BPE."""
+
+    name = "espnet"
+
+    def __init__(self, model_path, device):
+        import yaml
+
+        os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+        import torch
+        from espnet2.bin.asr_inference import Speech2Text
+
+        torch.set_num_threads(min(8, os.cpu_count() or 2))
+        experiment = os.path.join(model_path, "exp", "asr_cs_bpe2000_RTX4000_aug0.3")
+        config_path = os.path.join(experiment, "config.yaml")
+        checkpoint = os.path.join(experiment, "valid.acc.ave_5best.pth")
+        with open(config_path, encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+        bpe = os.path.join(model_path, config["bpemodel"])
+        stats = config["normalize_conf"]
+        stats["stats_file"] = os.path.join(model_path, stats["stats_file"])
+        config["bpemodel"] = bpe
+        self.files = [config_path, checkpoint, bpe, stats["stats_file"]]
+        with tempfile.TemporaryDirectory(prefix="bolai-espnet-") as temp:
+            local_config = os.path.join(temp, "config.yaml")
+            with open(local_config, "w", encoding="utf-8") as f:
+                yaml.safe_dump(config, f, allow_unicode=True)
+            self.model = Speech2Text(
+                asr_train_config=local_config, asr_model_file=checkpoint,
+                bpemodel=bpe, device="cpu", nbest=1,
+            )
+        self.device = "cpu"
+
+    def transcribe(self, audio, language, task):
+        import numpy as np
+
+        texts = []
+        for chunk in speech_chunks(audio, np, threshold=25):
+            if len(chunk) < 16000:
+                chunk = np.pad(chunk, (0, 16000 - len(chunk)))
+            results = self.model(chunk)
+            if results and results[0][0]:
+                texts.append(results[0][0].strip())
+        return " ".join(filter(None, texts)), "ur"
 
 
 BACKENDS = {
+    "lekhan": LekhanBackend,
+    "espnet": EspnetBackend,
     "canary_onnx": CanaryOnnxBackend,
     "bark": BarkBackend,
     "fermion": FermionBackend,

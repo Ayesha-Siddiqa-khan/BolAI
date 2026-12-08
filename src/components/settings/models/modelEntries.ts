@@ -28,6 +28,7 @@ export type Facts = Grading & {
 export interface Lists {
   /** Installed and run by BOL AI itself; listed whether on disk or not. */
   managed: Entry[];
+  managedUrdu: Entry[];
   /** On disk: the one in use first, then best fit; custom and old last. */
   yours: Entry[];
   /** Curated, not on disk, hearing all your languages: the picks first. */
@@ -88,6 +89,8 @@ export const useModelEntries = () => {
     const byFit = (a: Entry, b: Entry) => facts.rankOf(a) - facts.rankOf(b);
     const isManaged = (e: Entry) => infoById.get(e.id)?.source === "Managed";
     const managed = entries.filter(isManaged);
+    const isUrdu = (e: Entry) =>
+      infoById.get(e.id)?.supported_languages.includes("ur");
     const others = entries.filter((e) => !isManaged(e));
     const yours = others
       .filter(onDisk)
@@ -100,7 +103,8 @@ export const useModelEntries = () => {
     const rest = others.filter((e) => !onDisk(e));
     const curated = rest.filter((e) => e.kind === "curated").sort(byFit);
     return {
-      managed,
+      managed: managed.filter((e) => !isUrdu(e)),
+      managedUrdu: managed.filter(isUrdu),
       yours,
       fits: curated.filter((e) => !facts.missing(e.model).length),
       partial: curated.filter((e) => facts.missing(e.model).length > 0),

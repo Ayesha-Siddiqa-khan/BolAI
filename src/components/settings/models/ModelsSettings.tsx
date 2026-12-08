@@ -85,16 +85,26 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     </button>
   );
 
+  const managedIds = new Set(
+    [...lists.managed, ...lists.managedUrdu].map((e) => e.id),
+  );
   const managed: TableSection = {
     key: "managed",
     label: t("managedModels.section"),
     rows: searching ? keep(lists.managed) : lists.managed,
     after: <ManagedFooter ids={lists.managed.map((e) => e.id)} />,
   };
+  const urdu: TableSection = {
+    key: "managed-urdu",
+    label: t("managedModels.urduSection"),
+    rows: searching ? keep(lists.managedUrdu) : lists.managedUrdu,
+    after: <ManagedFooter ids={lists.managedUrdu.map((e) => e.id)} />,
+  };
 
   const sections: TableSection[] = searching
     ? [
         managed,
+        urdu,
         {
           key: "yours",
           label: t("settings.models.sections.yours"),
@@ -119,6 +129,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
       ]
     : [
         managed,
+        urdu,
         {
           key: "yours",
           label: (
@@ -176,9 +187,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
         renderRow={(e) => (
           <React.Fragment key={e.id}>
             <ModelRow entry={e} />
-            {lists.managed.some((m) => m.id === e.id) && (
-              <ManagedExtras id={e.id} />
-            )}
+            {managedIds.has(e.id) && <ManagedExtras id={e.id} />}
           </React.Fragment>
         )}
         actionsHead={<Legend tier={facts.tier} />}

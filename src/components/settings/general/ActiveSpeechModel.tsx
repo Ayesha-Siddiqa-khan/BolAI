@@ -8,6 +8,12 @@ import { useSettings } from "@/hooks/useSettings";
 
 const LIBRARY = "library:";
 const BUILT_IN = "builtin:";
+const URDU_ENGINES: Record<string, string> = {
+  "indic-lekhan-urdu-int8": "Sherpa ONNX",
+  "espnet-urdu-asr": "ESPnet",
+  "indic-transcribe-core-onnx": "ONNX Runtime",
+  "indicconformer-urdu-onnx": "ONNX Runtime",
+};
 
 /** What dictation uses right now, and a switch between installed models. */
 export const ActiveSpeechModel: React.FC = () => {
@@ -24,11 +30,16 @@ export const ActiveSpeechModel: React.FC = () => {
       (m.status === "verified" || m.model.id === activeId),
   );
   const builtIn = models.find((m) => m.id === currentModel);
+  const urduEngine =
+    builtIn?.source === "Managed" ? URDU_ENGINES[builtIn.id] : undefined;
   const engine = activeId
     ? snap?.runtimes.find((r) => active?.runtime_ids.includes(r.runtime.id))
         ?.runtime.name
-    : "transcribe.cpp";
-  const language = getSetting("selected_language") ?? "auto";
+    : (urduEngine ?? "transcribe.cpp");
+  const language =
+    !activeId && urduEngine
+      ? "ur"
+      : (getSetting("selected_language") ?? "auto");
 
   const onChange = async (value: string) => {
     if (value.startsWith(LIBRARY)) {
