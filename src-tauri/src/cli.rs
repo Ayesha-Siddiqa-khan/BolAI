@@ -61,4 +61,13 @@ pub struct CliArgs {
     /// Emit --transcribe-file results as JSON.
     #[arg(long)]
     pub json: bool,
+
+    /// Override VAD for this WAV comparison. "on" replays microphone VAD
+    /// before decoding. "off" sends raw audio and keeps fixed/model windows.
+    #[arg(long, value_parser = ["on", "off"], requires = "transcribe_file")]
+    pub vad: Option<String>,
+
+    /// Override MedASR decoding mode for this run (`standard` or `enhanced`).
+    #[arg(long, value_name = "MODE")]
+    pub medasr_mode: Option<String>,
 }

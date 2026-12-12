@@ -28,7 +28,11 @@
     "active": true,
     "createUpdaterArtifacts": false,
     "targets": "all",
-    "resources": ["resources/**/*"],
+    "resources": [
+      "resources/*.png",
+      "resources/*.wav",
+      "resources/models/silero-vad-v6.2-F32.gguf"
+    ],
     "license": "MIT",
     "icon": [
       "icons/32x32.png",

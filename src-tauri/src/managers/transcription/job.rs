@@ -6,14 +6,13 @@ use log::{debug, info, warn};
 use std::time::Instant;
 use transcribe_cpp::Transcript;
 
+use super::chunked::transcription_chunker;
 use super::{
     agreed_language, engine_error, post_process_transcription_text, real_time_factor, BatchContext,
     Transcription, TranscriptionManager,
 };
-use crate::audio_toolkit::chunking::Chunker;
 use crate::engine_supervisor::EngineError;
 use crate::language_detection::{LanguageDecision, LanguageSource};
-use crate::managers::audio::create_detector;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
 const MAX_CHUNK_ATTEMPTS: usize = 3;
@@ -50,27 +49,27 @@ impl TranscriptionManager {
             }));
         }
 
-        // The Urdu workers perform model-specific segmentation and decoding.
-        // The bundled batch engine cannot load their checkpoints.
-        if crate::registry::external::selected(&self.app_handle).is_some_and(|model| {
-            crate::managed::model(&model.id).is_some_and(|spec| spec.language == "ur")
-        }) {
+        // A library worker owns the windows and decoder for its own checkpoint.
+        if let Some(model) = crate::registry::external::selected(&self.app_handle) {
             if !control.proceed() {
                 return Ok(None);
             }
             control.progress(0, total);
-            let text = crate::registry::external::transcribe(&self.app_handle, &audio)
-                .map_err(anyhow::Error::msg)?;
+            let text =
+                crate::registry::external::transcribe_model(&self.app_handle, &model, &audio)
+                    .map_err(anyhow::Error::msg)?;
             if !control.proceed() {
                 return Ok(None);
             }
             control.progress(total, total);
             return Ok(Some(Transcription {
                 text,
-                language: Some(LanguageDecision {
-                    language: Some("ur".to_owned()),
-                    source: LanguageSource::Model,
-                }),
+                language: crate::managed::model(&model.id)
+                    .filter(|spec| spec.language == "ur")
+                    .map(|_| LanguageDecision {
+                        language: Some("ur".to_owned()),
+                        source: LanguageSource::Model,
+                    }),
             }));
         }
 
@@ -84,9 +83,7 @@ impl TranscriptionManager {
             ..
         } = self.batch_context(&audio)?;
 
-        let backend = settings.vad_backend;
-        let app_handle = self.app_handle.clone();
-        let mut chunker = Chunker::new(Box::new(move || create_detector(backend, &app_handle)));
+        let mut chunker = transcription_chunker(&self.app_handle, &settings);
         let mut pieces = audio.chunks(FEED_SAMPLES);
 
         let mut transcripts: Vec<Transcript> = Vec::new();
@@ -112,7 +109,13 @@ impl TranscriptionManager {
                     // A fresh mark per chunk: a dictation's cancel stops only
                     // the chunk it caught, which is then tried again.
                     let mark = self.engine.cancel_mark();
-                    match self.run_batch(mark, chunk.clone(), &setup.run_options, &active_model) {
+                    match self.run_batch(
+                        mark,
+                        chunk.clone(),
+                        &setup.run_options,
+                        setup.medasr_decoder.as_ref(),
+                        &active_model,
+                    ) {
                         Ok(transcript) => break transcript,
                         Err(EngineError::Cancelled) if attempts < MAX_CHUNK_ATTEMPTS => {
                             warn!("A background chunk was cancelled; trying it again");

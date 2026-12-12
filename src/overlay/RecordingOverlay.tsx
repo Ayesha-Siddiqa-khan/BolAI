@@ -14,9 +14,10 @@ import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import i18n, { syncLanguageFromSettings } from "@/i18n";
 import { noticeDisplay } from "@/lib/notices";
 import type { ModelStateEvent } from "@/lib/types/events";
-import { getLanguageDirection } from "@/lib/utils/rtl";
+import { getLanguageDirection, getTextDirection } from "@/lib/utils/rtl";
 
 type OverlayState =
+  | "preparing"
   | "recording"
   | "streaming"
   | "transcribing"
@@ -113,19 +114,8 @@ const RecordingOverlay: React.FC = () => {
           setStreamText({ committed: "", tentative: "" });
         }
 
-        await syncLanguageFromSettings();
-        // The Live panel flows downward from a top overlay and upward from a
-        // bottom one; read the placement so the layout can flip to match.
-        try {
-          const settings = await commands.getAppSettings();
-          if (settings.status === "ok") {
-            setPosition(
-              settings.data.overlay_position === "top" ? "top" : "bottom",
-            );
-          }
-        } catch {
-          // Keep the previous/default placement if settings can't be read.
-        }
+        // Apply lifecycle events before awaiting settings, so a late
+        // preparation update cannot overwrite a newer recording or hide.
         setState(overlayState);
         if (overlayState === "streaming") {
           setPhase("listening");
@@ -135,6 +125,18 @@ const RecordingOverlay: React.FC = () => {
           setSession((s) => s + 1); // remount the card fresh for this session
         }
         setIsVisible(true);
+        await syncLanguageFromSettings();
+        // The Live panel flows down from the top and up from the bottom.
+        try {
+          const settings = await commands.getAppSettings();
+          if (settings.status === "ok") {
+            setPosition(
+              settings.data.overlay_position === "top" ? "top" : "bottom",
+            );
+          }
+        } catch {
+          // Keep the previous placement if settings can't be read.
+        }
       });
 
       const unlistenHide = await listen("hide-overlay", () => {
@@ -281,7 +283,10 @@ const RecordingOverlay: React.FC = () => {
 
   // ---- Shared building blocks (one visual language for every overlay form) ----
   const waveform = (
-    <div className={`swave ${captureReady ? "ready" : "arming"}`}>
+    <div
+      className={`swave ${captureReady ? "ready" : "arming"}`}
+      aria-hidden="true"
+    >
       {levels.map((v, i) => (
         <i
           key={i}
@@ -296,7 +301,7 @@ const RecordingOverlay: React.FC = () => {
   const cancelBtn = (
     <button
       className="sx"
-      aria-label="cancel"
+      aria-label={t("common.cancel")}
       onClick={() => commands.cancelOperation()}
     >
       <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -310,14 +315,21 @@ const RecordingOverlay: React.FC = () => {
     </button>
   );
 
-  // dot (left) | waveform (center) | timer + cancel (right) — same structure for
-  // pill & panel, so the Live morph is a pure width change.
   const listeningRow = (showTimer: boolean, showCancel: boolean) => (
     <div className="sbase">
       <div className="sbase-l">
         <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
       </div>
-      {waveform}
+      {captureReady ? (
+        <div className="srecording-status">
+          {waveform}
+          <span className="swork-label" role="status">
+            {t("overlay.recordingSpeakNow")}
+          </span>
+        </div>
+      ) : (
+        waveform
+      )}
       <div className="sbase-r">
         {showTimer && <span className="stimer">{fmtTime(elapsed)}</span>}
         {showCancel && cancelBtn}
@@ -332,7 +344,9 @@ const RecordingOverlay: React.FC = () => {
       <div className="sbase-l">
         <span className="sspinner" />
       </div>
-      <span className="swork-label">{label}</span>
+      <span className="swork-label" role="status">
+        {label}
+      </span>
       <div className="sbase-r">{showCancel && cancelBtn}</div>
     </div>
   );
@@ -381,7 +395,7 @@ const RecordingOverlay: React.FC = () => {
         {noticeProbe}
         <div
           key={session}
-          className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
+          className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${!open && !working && captureReady ? "capturing" : ""} ${
             isVisible ? "" : "leaving"
           } ${noticeClass}`}
           style={liveNotice && !open ? { width: noticeWidth } : undefined}
@@ -394,17 +408,32 @@ const RecordingOverlay: React.FC = () => {
                 ref={capRef}
                 onScroll={handleStreamScroll}
               >
-                <p>
+                <p
+                  dir={
+                    streamText.committed || streamText.tentative
+                      ? getTextDirection(
+                          `${streamText.committed} ${streamText.tentative}`,
+                        )
+                      : direction
+                  }
+                >
                   {loadingNotice && (
                     <span className="sloading">
                       {t("overlay.loadingModel")}
                     </span>
                   )}
                   {noticeText && <span className="ndetail">{noticeText}</span>}
-                  <span className="committed">
-                    {streamText.committed ? streamText.committed + " " : ""}
-                  </span>
-                  <span className="tentative">{streamText.tentative}</span>
+                  <bdi
+                    className="transcript-font"
+                    dir={getTextDirection(
+                      `${streamText.committed} ${streamText.tentative}`,
+                    )}
+                  >
+                    <span className="committed">
+                      {streamText.committed ? streamText.committed + " " : ""}
+                    </span>
+                    <span className="tentative">{streamText.tentative}</span>
+                  </bdi>
                   {/* Drop the blinking caret once finalizing — it's no longer
                       capturing, and a static spinner conveys the work. */}
                   {!working && !loadingNotice && !liveNotice && (
@@ -429,12 +458,14 @@ const RecordingOverlay: React.FC = () => {
     );
   }
 
-  // ---- Minimal overlay: exactly one row at a time — waveform (recording), or a
-  // spinner + label (transcribing / processing). Never both. The pill animates its
-  // width between them; the cancel button is in both rows so it stays put.
-  const working = state === "transcribing" || state === "processing";
+  const working =
+    state === "preparing" || state === "transcribing" || state === "processing";
   const workLabel =
-    state === "processing" ? t("overlay.processing") : transcribingLabel;
+    state === "preparing"
+      ? t("overlay.loadingModel")
+      : state === "processing"
+        ? t("overlay.processing")
+        : transcribingLabel;
 
   return (
     <div
@@ -443,7 +474,7 @@ const RecordingOverlay: React.FC = () => {
     >
       {noticeProbe}
       <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
+        className={`scard compact ${working && isVisible ? "cworking" : ""} ${state === "recording" && captureReady ? "capturing" : ""} ${noticeClass}`}
         style={shownNotice ? { width: noticeWidth } : undefined}
         onClick={dismissNotice}
       >

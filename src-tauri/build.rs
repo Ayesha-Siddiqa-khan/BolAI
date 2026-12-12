@@ -36,7 +36,59 @@ fn main() {
     // Must run after transcribe staging because that helper recreates transcribe-libs/.
     stage_vc_runtime_dlls();
 
-    tauri_build::build()
+    tauri_build::build();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        stage_windows_app_runtime();
+    }
+}
+
+/// Copy the same files used by NSIS into the Cargo executable's directory.
+fn stage_windows_app_runtime() {
+    use std::{fs, path::PathBuf};
+
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    // Cargo's build tree can include a separate crate-name directory.
+    let profile = out
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(|path| path.parent())
+        .expect("find Cargo profile directory from OUT_DIR");
+    let staged = manifest.join("transcribe-libs");
+    for entry in fs::read_dir(staged).expect("read staged Windows runtime") {
+        let path = entry.expect("read staged runtime entry").path();
+        if path.extension().is_some_and(|ext| ext == "dll") {
+            let target = profile.join(path.file_name().unwrap());
+            if fs::read(&target).ok() != Some(fs::read(&path).expect("read staged DLL")) {
+                fs::copy(&path, &target)
+                    .unwrap_or_else(|e| panic!("stage {}: {e}", target.display()));
+            }
+        }
+    }
+    // Match the Windows bundle allowlist. The tray reads these assets even
+    // with --no-tray, and the long-form decoder needs the small built-in VAD.
+    let resources = manifest.join("resources");
+    println!("cargo:rerun-if-changed={}", resources.display());
+    let profile_resources = profile.join("resources");
+    fs::create_dir_all(profile_resources.join("models")).expect("create Windows resources");
+    for entry in fs::read_dir(&resources).expect("read source resources") {
+        let path = entry.expect("read source resource entry").path();
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("png" | "wav")
+        ) {
+            let target = profile_resources.join(path.file_name().unwrap());
+            fs::copy(&path, &target).unwrap_or_else(|e| panic!("stage {}: {e}", target.display()));
+        }
+    }
+    let vad = "models/silero-vad-v6.2-F32.gguf";
+    let target = profile_resources.join(vad);
+    fs::copy(resources.join(vad), &target)
+        .unwrap_or_else(|e| panic!("stage {}: {e}", target.display()));
+    println!(
+        "cargo:warning=Staged Windows application runtime in {}",
+        profile.display()
+    );
 }
 
 /// Link clang's compiler runtime, which provides `__isPlatformVersionAtLeast`.

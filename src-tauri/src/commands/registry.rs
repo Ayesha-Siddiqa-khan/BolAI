@@ -12,14 +12,18 @@ fn snapshot(r: &registry::Registry) -> RegistrySnapshot {
             .iter()
             .map(|m| {
                 let (mut status, mut runtime_ids) = compat::model_status(m, &r.runtimes);
-                // "Compatible" must mean a worker exists, not just that a runtime
-                // slot covers the format.
-                if status == registry::ModelStatus::CompatibleTestingRequired
-                    && registry::external::backend_for(m).is_none()
-                    && !registry::tts::supported(m)
-                {
+                // "Compatible" must mean a worker exists and its own slot is set
+                // up, not just that some runtime slot covers the format.
+                let runnable = match registry::external::backend_for(m) {
+                    Some((_, slot)) => runtime_ids.iter().any(|id| id == slot),
+                    None => registry::tts::supported(m),
+                };
+                if status == registry::ModelStatus::CompatibleTestingRequired && !runnable {
                     status = registry::ModelStatus::RuntimeMissing;
                     runtime_ids = vec![];
+                } else if let Some((_, slot)) = registry::external::backend_for(m) {
+                    // Show the model's own slot, not another that shares its format.
+                    runtime_ids.retain(|id| id == slot);
                 }
                 ModelView {
                     model: m.clone(),

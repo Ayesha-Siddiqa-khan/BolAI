@@ -518,45 +518,10 @@ impl ShortcutAction for TranscribeAction {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
 
-        // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
-
-        // Load ASR model and VAD model in parallel
-        let kickoff_started = Instant::now();
-        // An empty selection has nothing to load; the check below says so.
-        let selected_model = get_settings(app).selected_model;
-        // A library model runs in an external worker: nothing to load here.
+        // The coordinator has already prepared the selected recognizer.
         let library_active = crate::registry::external::is_active(app);
-        let load_started =
-            !library_active && !selected_model.is_empty() && tm.initiate_model_load(true);
-        let rm_clone = Arc::clone(&rm);
-        std::thread::spawn(move || {
-            if let Err(e) = rm_clone.preload_vad() {
-                debug!("VAD pre-load failed: {}", e);
-            }
-        });
-        let kickoff_elapsed = kickoff_started.elapsed();
-
-        // Don't open the mic if nothing can transcribe the recording. A load
-        // started above reports its own failure; one already running doesn't.
-        if !library_active && !tm.is_model_loaded() {
-            if selected_model.is_empty() {
-                warn!("Not starting recording: no model is selected");
-                tm.raise_no_model_selected();
-                return;
-            }
-            if let Err(e) = app
-                .state::<Arc<ModelManager>>()
-                .get_model_path(&selected_model)
-            {
-                warn!("Not starting recording: no model can transcribe it ({})", e);
-                if !load_started {
-                    tm.raise_model_load_failed(&selected_model, &e);
-                }
-                return;
-            }
-        }
 
         let binding_id = binding_id.to_string();
         RECORDING_SESSION.fetch_add(1, Ordering::SeqCst);
@@ -614,8 +579,7 @@ impl ShortcutAction for TranscribeAction {
         // Everything above runs before capture can begin, so each span here is
         // added keypress->capture latency.
         debug!(
-            "start-path pre-recording steps: model_kickoff={:?} tray={:?} settings+stream_plan={:?} overlay={:?}",
-            kickoff_elapsed,
+            "start-path pre-recording steps: tray={:?} settings+stream_plan={:?} overlay={:?}",
             tray_elapsed,
             plan_elapsed,
             overlay_started.elapsed()
@@ -680,21 +644,16 @@ impl ShortcutAction for TranscribeAction {
             }
         }
 
-        if recording_error.is_none() {
-            // Dynamically register the cancel shortcut in a separate task to avoid deadlock
-            shortcut::register_cancel_shortcut(app);
-        } else {
+        if let Some(err) = recording_error {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
             tm.cancel_stream();
             set_tray_state(app, TrayIconState::Idle);
-            if let Some(err) = recording_error {
-                notices::raise(
-                    app,
-                    Notice::new(recording_notice_code(&err), NoticeSource::Dictation)
-                        .with_detail(format!("{err:#}")),
-                );
-            }
+            notices::raise(
+                app,
+                Notice::new(recording_notice_code(&err), NoticeSource::Dictation)
+                    .with_detail(format!("{err:#}")),
+            );
         }
 
         debug!(
@@ -832,9 +791,9 @@ impl ShortcutAction for TranscribeAction {
                             language,
                         }) => {
                             debug!(
-                                "Transcription completed in {:?}: '{}'",
+                                "Transcription completed in {:?} ({} output bytes)",
                                 transcription_time.elapsed(),
-                                utils::redact_text(&transcription)
+                                transcription.len()
                             );
 
                             if post_process {

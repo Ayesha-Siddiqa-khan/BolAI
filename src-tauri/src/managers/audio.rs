@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::audio_toolkit::vad::VadTuning;
+
 const SILERO_VAD_THRESHOLD: f32 = 0.3;
 const EARSHOT_VAD_THRESHOLD: f32 = 0.5;
 
@@ -326,6 +328,7 @@ pub fn recording_notice_code(error: &anyhow::Error) -> NoticeCode {
 /// every path uses the selected backend.
 pub fn create_detector(
     backend: VadBackend,
+    tuning: VadTuning,
     app_handle: &tauri::AppHandle,
 ) -> Result<Box<dyn SpeechScorer>, anyhow::Error> {
     Ok(match backend {
@@ -338,12 +341,12 @@ pub fn create_detector(
                 )
                 .map_err(|e| anyhow::anyhow!("Failed to resolve VAD path: {e}"))?;
             Box::new(
-                SileroVad::new(vad_path, SILERO_VAD_THRESHOLD)
+                SileroVad::new(vad_path, tuning.threshold.unwrap_or(SILERO_VAD_THRESHOLD))
                     .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {e}"))?,
             )
         }
         VadBackend::Earshot => Box::new(
-            EarshotVad::new(EARSHOT_VAD_THRESHOLD)
+            EarshotVad::new(tuning.threshold.unwrap_or(EARSHOT_VAD_THRESHOLD))
                 .map_err(|e| anyhow::anyhow!("Failed to create EarshotVad: {e}"))?,
         ),
     })
@@ -354,31 +357,90 @@ pub fn create_detector(
 /// silence out of other audio the same way.
 pub fn create_smoothed_detector(
     backend: VadBackend,
+    tuning: VadTuning,
     app_handle: &tauri::AppHandle,
 ) -> Result<SmoothedVad, anyhow::Error> {
-    let detector: Box<dyn VoiceActivityDetector> = create_detector(backend, app_handle)?;
+    let detector: Box<dyn VoiceActivityDetector> = create_detector(backend, tuning, app_handle)?;
 
     // Earshot uses 16 ms frames while Silero uses 32 ms. Convert the existing
     // time-based capture profile to each detector's frame size so selecting a
     // backend does not shorten pre-roll, onset, or post-speech audio.
     let frame_samples = detector.frame_samples();
+    let speech = tuning.speech_ms.map_or(VAD_ONSET_MS, u64::from);
+    let padding = tuning.padding_ms.map_or(VAD_PREFILL_MS, u64::from);
+    let prefill = if tuning.speech_ms.is_some() || tuning.padding_ms.is_some() {
+        padding + speech
+    } else {
+        padding
+    };
     Ok(SmoothedVad::new(
         detector,
-        frames_for_duration_ms(VAD_PREFILL_MS, frame_samples),
-        frames_for_duration_ms(VAD_OFFLINE_HANGOVER_MS, frame_samples),
-        frames_for_duration_ms(VAD_ONSET_MS, frame_samples),
+        frames_for_duration_ms(prefill, frame_samples),
+        frames_for_duration_ms(vad_hangover(tuning, VAD_OFFLINE_HANGOVER_MS), frame_samples),
+        frames_for_duration_ms(speech, frame_samples),
     ))
+}
+
+/// Run the actual microphone filter over an existing mono 16 kHz recording.
+pub(crate) fn filter_wav_for_comparison(
+    app: &tauri::AppHandle,
+    settings: &AppSettings,
+    audio: Vec<f32>,
+    streaming: bool,
+) -> anyhow::Result<Vec<f32>> {
+    use handy_recorder::{AudioChunk, Sink};
+
+    if !settings.vad_enabled {
+        return Ok(audio);
+    }
+    let vad = create_capture_vad(settings.vad_backend, settings.vad_tuning.validate()?, app)?;
+    let frame_size = vad.frame_samples();
+    let (ready, _receiver) = std::sync::mpsc::channel();
+    let policy = if streaming {
+        VadPolicy::Streaming
+    } else {
+        VadPolicy::Offline
+    };
+    let mut sink = CaptureSink::new(vad, policy, Arc::new(|_| {}), Arc::new(|_| {}), ready);
+    for frame in audio.chunks(frame_size) {
+        let mut padded = Vec::new();
+        let samples = if frame.len() == frame_size {
+            frame
+        } else {
+            padded.extend_from_slice(frame);
+            padded.resize(frame_size, 0.0);
+            &padded
+        };
+        sink.process_chunk(AudioChunk {
+            samples,
+            sample_rate: 16_000,
+            channels: 1,
+            valid_frames: frame.len(),
+        });
+    }
+    Ok(sink.finish().samples)
+}
+
+fn vad_hangover(tuning: VadTuning, default: u64) -> u64 {
+    match (tuning.silence_ms, tuning.padding_ms) {
+        (None, None) => default,
+        (silence, padding) => silence.map_or(default, u64::from) + padding.map_or(0, u64::from),
+    }
 }
 
 fn create_capture_vad(
     backend: VadBackend,
+    tuning: VadTuning,
     app_handle: &tauri::AppHandle,
 ) -> Result<CaptureVad, anyhow::Error> {
-    let smoothed_vad = create_smoothed_detector(backend, app_handle)?;
+    let smoothed_vad = create_smoothed_detector(backend, tuning, app_handle)?;
     let frame_samples = smoothed_vad.frame_samples();
-    let offline_hangover_frames = frames_for_duration_ms(VAD_OFFLINE_HANGOVER_MS, frame_samples);
-    let streaming_hangover_frames =
-        frames_for_duration_ms(VAD_STREAMING_HANGOVER_MS, frame_samples);
+    let offline_hangover_frames =
+        frames_for_duration_ms(vad_hangover(tuning, VAD_OFFLINE_HANGOVER_MS), frame_samples);
+    let streaming_hangover_frames = frames_for_duration_ms(
+        vad_hangover(tuning, VAD_STREAMING_HANGOVER_MS),
+        frame_samples,
+    );
 
     info!(
         "Initialized {:?} VAD backend ({} samples/frame)",
@@ -712,7 +774,11 @@ impl AudioRecordingManager {
         let mut vad = self.vad.lock().unwrap();
         if matches!(*vad, VadSlot::Unloaded) {
             let settings = get_settings(&self.app_handle);
-            *vad = VadSlot::Idle(create_capture_vad(settings.vad_backend, &self.app_handle)?);
+            *vad = VadSlot::Idle(create_capture_vad(
+                settings.vad_backend,
+                settings.vad_tuning.validate().unwrap_or_default(),
+                &self.app_handle,
+            )?);
         }
         Ok(())
     }
@@ -1119,7 +1185,11 @@ impl AudioRecordingManager {
     /// currently warm (always-on or lazy-close mode), reopen it with the new
     /// detector's chunk size before reporting success. A failed reopen restores
     /// the previous detector so the persisted setting can remain unchanged.
-    pub fn update_vad_backend(&self, backend: VadBackend) -> Result<(), anyhow::Error> {
+    pub fn update_vad_backend(
+        &self,
+        backend: VadBackend,
+        tuning: VadTuning,
+    ) -> Result<(), anyhow::Error> {
         let state = self.state.lock().unwrap();
         if !matches!(*state, RecordingState::Idle) {
             return Err(anyhow::anyhow!(
@@ -1127,7 +1197,7 @@ impl AudioRecordingManager {
             ));
         }
 
-        let replacement = create_capture_vad(backend, &self.app_handle)?;
+        let replacement = create_capture_vad(backend, tuning, &self.app_handle)?;
         let was_open = *self.is_open.lock().unwrap();
 
         // Invalidate any delayed close before swapping the detector.

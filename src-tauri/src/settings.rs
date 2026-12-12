@@ -343,6 +343,26 @@ pub enum TranscribeAcceleratorSetting {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum MedAsrDecodingMode {
+    #[default]
+    Standard,
+    Enhanced,
+}
+
+/// What Computer Audio writes out: the transcript as heard, its translation,
+/// or both. Translation runs after transcription with the IndicTrans2 models.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerAudioOutputMode {
+    #[default]
+    Original,
+    TranslateToUrdu,
+    TranslateToEnglish,
+    OriginalAndTranslation,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum VadBackend {
     #[default]
     Silero,
@@ -571,9 +591,10 @@ pub struct AppSettings {
     /// Experimental detector implementation. Silero remains the stable default.
     #[serde(default)]
     pub vad_backend: VadBackend,
-    /// Decode long audio in chunks cut at pauses, for models whose accuracy
-    /// degrades on long audio. Independent of `vad_enabled`, which only
-    /// decides whether silence is dropped from recordings.
+    #[serde(default)]
+    pub vad_tuning: crate::audio_toolkit::vad::VadTuning,
+    /// Decode long audio in chunks for models whose accuracy degrades on it.
+    /// With VAD disabled, use fixed windows.
     #[serde(default = "default_long_form_chunking")]
     pub long_form_chunking: bool,
     #[serde(default)]
@@ -587,6 +608,16 @@ pub struct AppSettings {
     /// `overlay_position` (position `none` → style `None`).
     #[serde(default = "default_overlay_style")]
     pub overlay_style: OverlayStyle,
+    /// MedASR decoding mode: Standard (lightweight greedy CTC) or Enhanced
+    /// (CTC beam search with Google's 6-gram KenLM language model).
+    #[serde(default)]
+    pub medasr_decoding_mode: MedAsrDecodingMode,
+    /// An already-downloaded, verified KenLM file, kept in its original location.
+    #[serde(default)]
+    pub medasr_kenlm_path: Option<std::path::PathBuf>,
+    /// What Computer Audio writes out for each transcribed phrase.
+    #[serde(default)]
+    pub computer_audio_output_mode: ComputerAudioOutputMode,
 }
 
 fn default_model() -> String {
@@ -1091,10 +1122,14 @@ pub fn get_default_settings() -> AppSettings {
         extra_recording_buffer_ms: 0,
         vad_enabled: default_vad_enabled(),
         vad_backend: VadBackend::default(),
+        vad_tuning: Default::default(),
         long_form_chunking: default_long_form_chunking(),
         language_detection: LanguageDetectionMode::default(),
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),
+        medasr_decoding_mode: MedAsrDecodingMode::default(),
+        medasr_kenlm_path: None,
+        computer_audio_output_mode: ComputerAudioOutputMode::default(),
     }
 }
 
@@ -1146,6 +1181,8 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     settings
 }
 
+pub(crate) static CLI_VAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub fn get_settings(app: &AppHandle) -> AppSettings {
     let store = app
         .store(crate::portable::store_path(SETTINGS_STORE_PATH))
@@ -1191,6 +1228,9 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
         store.set("settings", serde_json::to_value(&settings).unwrap());
     }
 
+    if let Some(enabled) = CLI_VAD.get() {
+        settings.vad_enabled = *enabled;
+    }
     settings
 }
 

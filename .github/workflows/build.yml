@@ -334,9 +334,8 @@ jobs:
           Write-Host "HANDY_VC_REDIST_DIRS=$dirs"
           Add-Content -Path $env:GITHUB_ENV -Value "HANDY_VC_REDIST_DIRS=$dirs"
 
-      # MSI packaging verifies bundled .dll/.exe resources with signtool before
-      # custom signing. Tauri's SDK lookup has no ARM64 host mapping, so pass
-      # the tool explicitly once ARM64 starts bundling runtime DLLs.
+      # Tauri's SDK lookup has no ARM64 host mapping. Give its Windows signing
+      # tools an explicit path without changing the signing policy.
       - name: Point tauri-bundler at signtool.exe (Windows ARM64)
         if: contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64')
         shell: pwsh
@@ -787,34 +786,11 @@ jobs:
             Remove-Item -Recurse -Force $installDir
           }
 
-          # Administrative install extracts the MSI payload without elevation.
-          $msiPackages = Get-ChildItem (Join-Path $bundleBase "msi") -Filter "*.msi" -ErrorAction SilentlyContinue
-          if (-not $msiPackages) {
-            throw "No MSI packages found under $bundleBase for runtime DLL audit"
-          }
-
-          foreach ($pkg in $msiPackages) {
-            Write-Host "Auditing MSI package: $($pkg.FullName)"
-            $installDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
-            New-Item -ItemType Directory -Path $installDir | Out-Null
-            $logFile = Join-Path $installDir "msi-admin-install.log"
-            # Keep quoting explicit and place public properties last.
-            $msiArgs = "/a `"$($pkg.FullName)`" /qn /L*v `"$logFile`" TARGETDIR=`"$installDir`""
-            $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
-            if ($proc.ExitCode -ne 0) {
-              if (Test-Path $logFile) { Get-Content $logFile | Out-Host }
-              throw "Administrative install failed for $($pkg.FullName) with exit code $($proc.ExitCode)"
-            }
-            Assert-PackageContents -Root $installDir -Label "Installed MSI"
-            Remove-Item -Recurse -Force $installDir
-          }
-
       - name: Upload artifacts (Windows)
         if: inputs.upload-artifacts && contains(inputs.platform, 'windows')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.asset-prefix }}-${{ inputs.target }}
           path: |
-            src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/msi/*.msi
             src-tauri/target/${{ inputs.target != '' && inputs.target != 'x86_64-pc-windows-msvc' && format('{0}/{1}', inputs.target, steps.build-profile.outputs.profile) || steps.build-profile.outputs.profile }}/bundle/nsis/*.exe
           retention-days: 30

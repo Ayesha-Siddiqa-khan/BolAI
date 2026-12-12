@@ -7,11 +7,11 @@ use log::info;
 use transcribe_cpp::Transcript;
 
 use super::{RunSetup, TranscriptionManager};
-use crate::audio_toolkit::chunking::Chunker;
+use crate::audio_toolkit::chunking::{Chunker, MakeScorer};
 use crate::engine_supervisor::{CancelMark, EngineError, LoadedInfo};
 use crate::language_detection::Plan;
 use crate::managers::audio::create_detector;
-use crate::settings::{AppSettings, VadBackend};
+use crate::settings::AppSettings;
 
 /// How a chunked decode's runs are set up: known up front (a whole clip), or
 /// once the first chunk's audio can pick the language (a live recording).
@@ -29,13 +29,17 @@ pub(super) struct PendingSetup {
 
 impl ChunkSetup {
     /// The setup, resolving a pending one with `audio`.
-    fn resolve(&mut self, tm: &TranscriptionManager, audio: &[f32]) -> &RunSetup {
+    fn resolve(
+        &mut self,
+        tm: &TranscriptionManager,
+        audio: &[f32],
+    ) -> Result<&RunSetup, EngineError> {
         if let Self::Pending(pending) = self {
-            let setup = tm.setup_for(&pending.info, &pending.settings, &pending.plan, audio);
+            let setup = tm.setup_for(&pending.info, &pending.settings, &pending.plan, audio)?;
             *self = Self::Ready(Box::new(setup));
         }
         match self {
-            Self::Ready(setup) => setup,
+            Self::Ready(setup) => Ok(setup),
             Self::Pending(_) => unreachable!("resolved above"),
         }
     }
@@ -56,22 +60,31 @@ pub(super) struct ChunkedDecode<'a> {
     failure: Option<EngineError>,
 }
 
+pub(super) fn transcription_chunker(app: &tauri::AppHandle, settings: &AppSettings) -> Chunker {
+    let backend = settings.vad_backend;
+    let tuning = settings.vad_tuning.validate().unwrap_or_default();
+    let app = app.clone();
+    let scorer: Option<MakeScorer> = settings
+        .vad_enabled
+        .then(|| Box::new(move || create_detector(backend, tuning, &app)) as MakeScorer);
+    Chunker::configured(scorer, tuning)
+}
+
 impl<'a> ChunkedDecode<'a> {
     pub(super) fn new(
         tm: &'a TranscriptionManager,
         mark: CancelMark,
         setup: ChunkSetup,
         model_id: &str,
-        backend: VadBackend,
+        chunker: Chunker,
     ) -> Self {
         // The VAD is only loaded if the audio turns out long enough to cut.
-        let app_handle = tm.app_handle.clone();
         Self {
             tm,
             mark,
             setup,
             model_id: model_id.to_string(),
-            chunker: Chunker::new(Box::new(move || create_detector(backend, &app_handle))),
+            chunker,
             transcripts: Vec::new(),
             failure: None,
         }
@@ -84,9 +97,9 @@ impl<'a> ChunkedDecode<'a> {
         setup: ChunkSetup,
         audio: Vec<f32>,
         model_id: &str,
-        backend: VadBackend,
+        chunker: Chunker,
     ) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
-        let mut decode = Self::new(tm, mark, setup, model_id, backend);
+        let mut decode = Self::new(tm, mark, setup, model_id, chunker);
         decode.push(audio);
         decode.finish()
     }
@@ -134,7 +147,7 @@ impl<'a> ChunkedDecode<'a> {
             );
         }
         // No chunk at all (no audio) still needs a setup to finish with.
-        self.setup.resolve(self.tm, &[]);
+        self.setup.resolve(self.tm, &[])?;
         let ChunkSetup::Ready(setup) = self.setup else {
             unreachable!("resolved above")
         };
@@ -147,13 +160,22 @@ impl<'a> ChunkedDecode<'a> {
                 return;
             }
             // The first chunk picks the language for every chunk.
-            let run_options = self.setup.resolve(self.tm, &chunk).run_options.clone();
+            let (run_options, medasr_decoder) = match self.setup.resolve(self.tm, &chunk) {
+                Ok(setup) => (setup.run_options.clone(), setup.medasr_decoder.clone()),
+                Err(error) => {
+                    self.failure = Some(error);
+                    return;
+                }
+            };
             let audio_secs = chunk.len() as f64 / 16_000.0;
             let started = Instant::now();
-            match self
-                .tm
-                .run_batch(self.mark, chunk, &run_options, &self.model_id)
-            {
+            match self.tm.run_batch(
+                self.mark,
+                chunk,
+                &run_options,
+                medasr_decoder.as_ref(),
+                &self.model_id,
+            ) {
                 Ok(transcript) => {
                     self.transcripts.push(transcript);
                     // Real-time factor: audio seconds decoded per second of

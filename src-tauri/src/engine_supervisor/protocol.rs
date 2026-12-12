@@ -19,6 +19,14 @@ use transcribe_cpp::{
 const MAX_SECTION_BYTES: usize = 1 << 30;
 const PCM_BYTES_PER_MINUTE: usize = 16_000 * 4 * 60;
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MedAsrDecoderOptions {
+    pub kenlm_path: Option<PathBuf>,
+    pub beam_width: u32,
+    pub alpha: f32,
+    pub beta: f32,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     /// First request to every worker; answered once backend init is done
@@ -37,6 +45,8 @@ pub enum Request {
     /// Followed by the PCM to transcribe.
     Run {
         options: RunOptions,
+        #[serde(default)]
+        medasr_decoder: Option<MedAsrDecoderOptions>,
     },
     StreamBegin {
         run: RunOptions,
@@ -262,6 +272,7 @@ mod tests {
             &mut buf,
             &Request::Run {
                 options: RunOptions::default(),
+                medasr_decoder: None,
             },
             Some(&pcm),
         )
@@ -284,6 +295,7 @@ mod tests {
             &mut buf,
             &Request::Run {
                 options: RunOptions::default(),
+                medasr_decoder: None,
             },
             Some(&[0.5f32; 8]),
         )

@@ -651,6 +651,10 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
 }
 
 /// Shows the recording overlay window with fade-in animation
+pub fn show_preparing_overlay(app_handle: &AppHandle) {
+    show_overlay_state(app_handle, "preparing");
+}
+
 pub fn show_recording_overlay(app_handle: &AppHandle) {
     show_overlay_state(app_handle, "recording");
 }

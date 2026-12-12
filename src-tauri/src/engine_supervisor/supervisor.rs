@@ -15,7 +15,8 @@
 //! or the host must not use the GPU at all.
 
 use super::protocol::{
-    encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
+    encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, MedAsrDecoderOptions,
+    Request, Response,
 };
 use super::worker::LOG_LINE_PREFIX;
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV, WORKER_FLAG};
@@ -184,6 +185,7 @@ enum Command {
     Transcribe {
         pcm: Vec<f32>,
         run: RunOptions,
+        medasr_decoder: Option<MedAsrDecoderOptions>,
         epoch: u64,
         reply: Reply<Result<Transcript, EngineError>>,
     },
@@ -423,10 +425,23 @@ impl EngineSupervisor {
         pcm: Vec<f32>,
         run: RunOptions,
     ) -> Result<Transcript, EngineError> {
+        self.transcribe_since_with_medasr(mark, pcm, run, None)
+    }
+
+    /// [`transcribe`](Self::transcribe), with optional MedASR KenLM decoder
+    /// configuration, cancelled by any cancel since `mark`.
+    pub fn transcribe_since_with_medasr(
+        &self,
+        mark: CancelMark,
+        pcm: Vec<f32>,
+        run: RunOptions,
+        medasr_decoder: Option<MedAsrDecoderOptions>,
+    ) -> Result<Transcript, EngineError> {
         let epoch = mark.0;
         self.ask(|reply| Command::Transcribe {
             pcm,
             run,
+            medasr_decoder,
             epoch,
             reply,
         })
@@ -667,10 +682,11 @@ impl Owner {
                 Command::Transcribe {
                     pcm,
                     run,
+                    medasr_decoder,
                     epoch,
                     reply,
                 } => {
-                    let _ = reply.send(self.transcribe(&pcm, &run, epoch));
+                    let _ = reply.send(self.transcribe(&pcm, &run, medasr_decoder, epoch));
                 }
                 Command::StreamBegin {
                     active,
@@ -914,12 +930,14 @@ impl Owner {
         &mut self,
         pcm: &[f32],
         run: &RunOptions,
+        medasr_decoder: Option<MedAsrDecoderOptions>,
         epoch: u64,
     ) -> Result<Transcript, EngineError> {
         // A stream left open would make the worker refuse the run.
         self.end_stream();
         let request = Request::Run {
             options: run.clone(),
+            medasr_decoder,
         };
         let mut retried = false;
         loop {
@@ -2076,6 +2094,7 @@ mod tests {
         worker.call(&load, None, LOAD_TIMEOUT).unwrap();
         let run = Request::Run {
             options: RunOptions::default(),
+            medasr_decoder: None,
         };
         assert!(worker
             .control

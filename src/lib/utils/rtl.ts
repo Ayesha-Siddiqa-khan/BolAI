@@ -28,6 +28,22 @@ export const getLanguageDirection = (langCode: string): "ltr" | "rtl" => {
 };
 
 /**
+ * Direction for a block of transcribed text. `dir="auto"` only looks at the
+ * first strong character, so a mostly-Urdu sentence that opens with an English
+ * word would be laid out left to right. Compare how much of each script the
+ * text actually holds instead.
+ */
+const RTL_CHARS = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g;
+const LTR_CHARS =
+  /[A-Za-z\u00C0-\u024F\u0400-\u052F\u0900-\u0DFF\u0E00-\u0E7F]/g;
+
+export const getTextDirection = (text: string): "ltr" | "rtl" => {
+  const rtl = text.match(RTL_CHARS)?.length ?? 0;
+  const ltr = text.match(LTR_CHARS)?.length ?? 0;
+  return rtl > ltr ? "rtl" : "ltr";
+};
+
+/**
  * Update the HTML document's dir attribute
  * @param dir - The direction ('ltr' or 'rtl')
  */

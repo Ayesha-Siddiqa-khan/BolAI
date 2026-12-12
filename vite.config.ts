@@ -2,12 +2,30 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "path";
+import { existsSync } from "node:fs";
 
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+export default defineConfig(({ command, mode }) => ({
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "bolai-local-transcript-font",
+      resolveId(id) {
+        if (id === "virtual:bolai-transcript-font") return `\0${id}`;
+      },
+      load(id) {
+        if (id !== "\0virtual:bolai-transcript-font") return;
+        const file = "JameelNooriNastaleeq.ttf";
+        const include = command === "serve" || mode === "bolai-local";
+        return include && existsSync(resolve(__dirname, file))
+          ? `export { default } from "/${file}?url";`
+          : "export default null;";
+      },
+    },
+  ],
 
   // Path aliases
   resolve: {

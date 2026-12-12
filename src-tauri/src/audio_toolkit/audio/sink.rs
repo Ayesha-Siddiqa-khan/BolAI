@@ -92,6 +92,9 @@ pub struct CaptureSink {
     ready: Option<mpsc::Sender<()>>,
     samples: Vec<f32>,
     heard_sound: bool,
+    received: usize,
+    tail_padding: usize,
+    segment_start: Option<usize>,
 }
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
@@ -128,6 +131,9 @@ impl CaptureSink {
             ready: Some(ready),
             samples: Vec::new(),
             heard_sound: false,
+            received: 0,
+            tail_padding: 0,
+            segment_start: None,
         }
     }
 
@@ -138,7 +144,7 @@ impl CaptureSink {
 
     /// Hands back the recording and the detector. Logs what VAD still held
     /// back when the recording stopped.
-    pub fn finish(self) -> CapturedAudio {
+    pub fn finish(mut self) -> CapturedAudio {
         // Diagnostic for audio still withheld when capture stopped; it is not
         // conclusive in either direction.
         if self.policy != VadPolicy::Disabled {
@@ -154,7 +160,21 @@ impl CaptureSink {
                     report.hangover_counter
                 );
             }
+            if let Some(tail) = self.vad.detector.flush_tail() {
+                let real = &tail[..tail.len().saturating_sub(self.tail_padding)];
+                self.segment_start
+                    .get_or_insert(self.received.saturating_sub(real.len()));
+                Self::emit(&mut self.samples, &self.on_audio, real);
+            }
         }
+        self.end_segment(self.received);
+        log::debug!(
+            "Mic PCM (16000 Hz): policy={:?} received={} processed={} filtered={}",
+            self.policy,
+            self.received,
+            self.samples.len(),
+            self.received.saturating_sub(self.samples.len())
+        );
         CapturedAudio {
             samples: self.samples,
             // `ready` is spent on the first chunk, so `None` means audio came.
@@ -166,6 +186,16 @@ impl CaptureSink {
     fn emit(samples: &mut Vec<f32>, on_audio: &AudioFrameCallback, frame: &[f32]) {
         samples.extend_from_slice(frame);
         on_audio(frame);
+    }
+
+    fn end_segment(&mut self, end: usize) {
+        if let Some(start) = self.segment_start.take() {
+            log::trace!(
+                "Mic VAD retained segment: {:.3}-{:.3}s",
+                start as f64 / 16_000.0,
+                end as f64 / 16_000.0
+            );
+        }
     }
 }
 
@@ -180,6 +210,8 @@ impl Sink for CaptureSink {
 
         // Mono by construction: the recorder mixes down or picks one channel.
         let real = &chunk.samples[..chunk.valid_frames];
+        self.received += real.len();
+        self.tail_padding = chunk.samples.len() - real.len();
         if let Some(levels) = self.visualizer.feed(real) {
             (self.on_levels)(levels);
         }
@@ -197,8 +229,13 @@ impl Sink for CaptureSink {
             .push_frame(chunk.samples)
             .unwrap_or(VadFrame::Speech(chunk.samples))
         {
-            VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
-            VadFrame::Noise => {}
+            VadFrame::Speech(frame) => {
+                let real = &frame[..frame.len().saturating_sub(self.tail_padding)];
+                self.segment_start
+                    .get_or_insert(self.received.saturating_sub(real.len()));
+                Self::emit(&mut self.samples, &self.on_audio, real);
+            }
+            VadFrame::Noise => self.end_segment(self.received - real.len()),
         }
     }
 }

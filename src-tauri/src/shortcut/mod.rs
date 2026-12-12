@@ -1436,11 +1436,50 @@ pub fn change_long_form_chunking_setting(app: AppHandle, enabled: bool) -> Resul
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_computer_audio_output_mode_setting(
+    app: AppHandle,
+    mode: settings::ComputerAudioOutputMode,
+) -> Result<(), String> {
+    let mut current = settings::get_settings(&app);
+    current.computer_audio_output_mode = mode;
+    settings::write_settings(&app, current);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn change_vad_backend_setting(app: AppHandle, backend: VadBackend) -> Result<(), String> {
-    if settings::get_settings(&app).vad_backend == backend {
+    let current = settings::get_settings(&app);
+    if current.vad_backend == backend {
         return Ok(());
     }
 
+    update_vad_settings(app, backend, current.vad_tuning, None).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_vad_tuning_setting(
+    app: AppHandle,
+    tuning: crate::audio_toolkit::vad::VadTuning,
+    restore: bool,
+) -> Result<(), String> {
+    let current = settings::get_settings(&app);
+    let (backend, tuning, enabled) = if restore {
+        (VadBackend::default(), Default::default(), Some(true))
+    } else {
+        (current.vad_backend, tuning, None)
+    };
+    update_vad_settings(app, backend, tuning, enabled).await
+}
+
+async fn update_vad_settings(
+    app: AppHandle,
+    backend: VadBackend,
+    tuning: crate::audio_toolkit::vad::VadTuning,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let tuning = tuning.validate().map_err(|e| e.to_string())?;
     // Construct/swap the detector and, when necessary, reopen cpal away from
     // the webview thread. Persist only after the runtime change succeeds so a
     // rejected in-progress switch or failed microphone reopen rolls back cleanly.
@@ -1448,13 +1487,17 @@ pub async fn change_vad_backend_setting(app: AppHandle, backend: VadBackend) -> 
         .state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
         .inner()
         .clone();
-    tokio::task::spawn_blocking(move || manager.update_vad_backend(backend))
+    tokio::task::spawn_blocking(move || manager.update_vad_backend(backend, tuning))
         .await
         .map_err(|e| format!("audio task join failed: {e}"))?
         .map_err(|e| format!("Failed to update VAD backend: {e}"))?;
 
     let mut current_settings = settings::get_settings(&app);
     current_settings.vad_backend = backend;
+    current_settings.vad_tuning = tuning;
+    if let Some(enabled) = enabled {
+        current_settings.vad_enabled = enabled;
+    }
     settings::write_settings(&app, current_settings);
     Ok(())
 }

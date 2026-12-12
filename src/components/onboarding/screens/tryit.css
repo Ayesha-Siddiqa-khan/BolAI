@@ -94,7 +94,6 @@
   outline: none;
   resize: none;
   background: transparent;
-  font-family: var(--font-ui);
   font-size: 17px;
   line-height: 1.6;
   color: var(--color-text);

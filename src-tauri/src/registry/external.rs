@@ -15,7 +15,7 @@ use crate::managed;
 use crate::settings::{get_settings, write_settings};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
@@ -24,9 +24,18 @@ use tauri::{AppHandle, Manager};
 const WORKER_SOURCE: &str = include_str!("../../resources/bolai_asr_worker.py");
 const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const RUN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Slower CPU runtimes (VibeVoice, Parrotlet, Whisper large) can need far
+/// longer than a realtime model; the allowance grows with the recording.
+const RUN_TIMEOUT_PER_AUDIO_SECOND: u64 = 30;
+const RUN_TIMEOUT_MAX: Duration = Duration::from_secs(4 * 3_600);
+/// One second of silence, run once after installing. A large decoder on a CPU
+/// still has to load and prefill its 30-second window.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(1_800);
 
 struct Session {
     model_path: String,
+    runtime_sha: String,
+    managed_base: Option<PathBuf>,
     proc: worker::WorkerProcess,
     last_used: Instant,
 }
@@ -46,6 +55,13 @@ fn start_idle_watcher(app: &AppHandle) {
                 let Some(limit) = get_settings(&app).model_unload_timeout.to_seconds() else {
                     continue; // Never
                 };
+                if app
+                    .try_state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
+                    .is_some_and(|audio| audio.is_recording())
+                    || crate::computer_audio::is_running()
+                {
+                    continue;
+                }
                 let Ok(mut guard) = SESSION.try_lock() else {
                     continue; // busy transcribing
                 };
@@ -210,22 +226,22 @@ fn managed_selected(app: &AppHandle, id: &str) -> Option<RegistryModel> {
         task: Task::SpeechRecognition,
         format: match spec.backend {
             "bark" => Format::Bark,
-            "fermion" => Format::Fermion,
-            "espnet" => Format::PyTorch,
             _ => Format::Onnx,
         },
-        size_bytes: spec.weight_bytes() as f64,
+        // What the model takes on disk, including files the user has to bring
+        // in themselves; the download alone would understate it.
+        size_bytes: spec.footprint_bytes() as f64,
         licence: Some(spec.licence.to_string()),
         architecture: None,
         notes: vec![],
         missing_files: vec![],
         verified: false,
-        languages: vec![spec.language.to_string()],
+        languages: spec.languages.iter().map(|l| l.to_string()).collect(),
     })
 }
 
 /// Environment that keeps every cache a managed worker touches in app storage.
-fn managed_env(base: &Path) -> [(&'static str, OsString); 2] {
+pub(crate) fn managed_env(base: &Path) -> [(&'static str, OsString); 2] {
     let hf = base.join("model-cache").join("huggingface");
     [
         ("HF_HUB_CACHE", hf.join("hub").into_os_string()),
@@ -233,13 +249,20 @@ fn managed_env(base: &Path) -> [(&'static str, OsString); 2] {
     ]
 }
 
-fn load_request(backend: &str, model_path: &str, cache_dir: Option<PathBuf>) -> serde_json::Value {
+fn load_request(
+    backend: &str,
+    model_path: &str,
+    cache_dir: Option<PathBuf>,
+    assets_dir: Option<PathBuf>,
+) -> serde_json::Value {
     serde_json::json!({
         "backend": backend,
         "model_path": model_path,
         "device": "auto",
         // Where backends may keep unpacked copies; never the model folder.
         "cache_dir": cache_dir.map(|p| p.to_string_lossy().to_string()),
+        // Native DLL/CLI runtimes installed next to the shared Python.
+        "assets_dir": assets_dir.map(|p| p.to_string_lossy().to_string()),
     })
 }
 
@@ -250,7 +273,7 @@ fn ensure_inside(base: &Path, loaded: &serde_json::Value) -> Result<(), String> 
     ensure_worker_paths(base, loaded, false)
 }
 
-fn ensure_worker_paths(
+pub(crate) fn ensure_worker_paths(
     base: &Path,
     loaded: &serde_json::Value,
     development: bool,
@@ -294,10 +317,25 @@ pub fn validate_managed(
             spec.backend,
             &model_path.to_string_lossy(),
             Some(managed::model_dir(base, spec.id).join("cache")),
+            Some(base.join("runtimes").join("native")),
         ),
         LOAD_TIMEOUT,
     )?;
     ensure_worker_paths(base, &loaded, development)?;
+    // A translation model proves itself on a short sentence instead of audio.
+    if spec.is_translation() {
+        let (src, tgt) = managed::translation::language_pair(spec.id)
+            .ok_or("The translation model has no language direction")?;
+        let result = proc.call(
+            "translate",
+            serde_json::json!({ "text": "Good morning.", "src_lang": src, "tgt_lang": tgt }),
+            CHECK_TIMEOUT,
+        )?;
+        return match result.get("text").and_then(|t| t.as_str()) {
+            Some(text) if !text.trim().is_empty() => Ok(()),
+            _ => Err("The translation model returned no text".to_string()),
+        };
+    }
     let audio = std::env::temp_dir().join(format!("bolai-check-{}.f32", std::process::id()));
     std::fs::write(&audio, worker::f32_bytes(&[0.0; 16_000])).map_err(|e| e.to_string())?;
     let result = proc.call(
@@ -307,12 +345,11 @@ pub fn validate_managed(
             "language": spec.language,
             "task": "transcribe",
         }),
-        RUN_TIMEOUT,
+        CHECK_TIMEOUT,
     );
     let _ = std::fs::remove_file(&audio);
     result.map(|_| ())
 }
-
 /// Turn automatic, language-based picking on or off.
 pub fn set_auto_pick(app: &AppHandle, enabled: bool) {
     let mut s = get_settings(app);
@@ -334,7 +371,7 @@ pub fn release_worker() {
 }
 
 /// Write the bundled worker to a content-addressed temp file and return it.
-fn write_worker_script() -> Result<PathBuf, String> {
+pub(crate) fn write_worker_script() -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     let hash: String = Sha256::digest(WORKER_SOURCE.as_bytes())
         .iter()
@@ -381,16 +418,53 @@ pub fn propose_python(app: &AppHandle, model_id: &str) -> Result<PythonProposal,
             candidate: None,
         });
     }
-    let candidate = reg
-        .roots
-        .iter()
-        .flat_map(|r| super::pyenv::find_pythons_with(std::path::Path::new(r), package))
-        .next()
-        .map(|p| p.to_string_lossy().to_string());
+    let candidate = candidate_python(&reg, package);
     Ok(PythonProposal {
         needs_approval: true,
         candidate,
     })
+}
+
+/// An interpreter to *propose* for `package`; the user still has to approve it.
+/// An existing shared environment wins over one inside the library, so the same
+/// libraries are not set up twice.
+fn candidate_python(reg: &super::Registry, package: &str) -> Option<String> {
+    shared_envs(reg)
+        .iter()
+        .filter(|v| super::pyenv::venv_has_package(v, package))
+        .find_map(|v| super::pyenv::python_in_venv(v))
+        .or_else(|| {
+            reg.roots
+                .iter()
+                .flat_map(|r| super::pyenv::find_pythons_with(Path::new(r), package))
+                .next()
+        })
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+/// Environments outside the library worth looking at: `BOLAI_SHARED_ENV`, the
+/// and the ones already approved for another slot.
+fn shared_envs(reg: &super::Registry) -> Vec<PathBuf> {
+    let named = std::env::var_os("BOLAI_SHARED_ENV").map(PathBuf::from);
+    let approved = reg
+        .runtimes
+        .iter()
+        .filter(|r| store::approval_valid(r))
+        // <venv>/Scripts/python.exe -> <venv>
+        .filter_map(|r| {
+            Some(
+                Path::new(r.executable.as_deref()?)
+                    .parent()?
+                    .parent()?
+                    .into(),
+            )
+        });
+    named
+        .into_iter()
+        .chain(approved)
+        // Only real virtual environments.
+        .filter(|v: &PathBuf| v.join("pyvenv.cfg").is_file())
+        .collect()
 }
 
 /// Select a library model for dictation. With `approve_python`, the user's
@@ -468,11 +542,7 @@ pub fn detect_runtimes(app: &AppHandle) -> Result<Vec<DetectedRuntime>, String> 
             let candidate = if approved {
                 None
             } else {
-                reg.roots
-                    .iter()
-                    .flat_map(|r| super::pyenv::find_pythons_with(std::path::Path::new(r), package))
-                    .next()
-                    .map(|p| p.to_string_lossy().to_string())
+                candidate_python(&reg, package)
             };
             Some(DetectedRuntime {
                 runtime_id: id.to_string(),
@@ -519,13 +589,14 @@ pub fn worker_language(selected: &str) -> Option<String> {
     }
 }
 
-/// Transcribe 16 kHz mono samples with the selected library model.
-pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
-    let model = selected(app).ok_or("No library model selected")?;
+fn session_for(
+    app: &AppHandle,
+    model: &RegistryModel,
+) -> Result<(MutexGuard<'static, Option<Session>>, Option<Duration>), String> {
     let spec = managed::model(&model.id);
     let (backend, runtime_id) = spec
         .map(|spec| (spec.backend, ""))
-        .or_else(|| backend_for(&model))
+        .or_else(|| backend_for(model))
         .ok_or("No worker exists for this model")?;
     let managed_base = match spec {
         Some(_) => Some(managed::base_dir(app)?),
@@ -570,17 +641,16 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         }
     };
     let script = write_worker_script()?;
-    let settings = get_settings(app);
-
     let mut guard = SESSION.lock().map_err(|_| "worker lock poisoned")?;
     let need_new = match guard.as_mut() {
-        Some(s) => s.model_path != model.path || !s.proc.is_alive(),
+        Some(s) => s.model_path != model.path || s.runtime_sha != runtime_sha || !s.proc.is_alive(),
         None => true,
     };
+    let started = need_new.then(Instant::now);
     if need_new {
         *guard = None;
         if let (Some(base), Some(spec)) = (&managed_base, spec) {
-            if spec.language == "ur" {
+            if spec.verify_files_on_start() {
                 spec.verify_files(base)?;
             }
         }
@@ -598,7 +668,14 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         )?;
         let loaded = proc.call(
             "load",
-            load_request(backend, &model.path, cache_dir),
+            load_request(
+                backend,
+                &model.path,
+                cache_dir,
+                managed_base
+                    .as_ref()
+                    .map(|base| base.join("runtimes").join("native")),
+            ),
             LOAD_TIMEOUT,
         )?;
         if let Some(base) = &managed_base {
@@ -607,28 +684,88 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         }
         *guard = Some(Session {
             model_path: model.path.clone(),
+            runtime_sha,
+            managed_base,
             proc,
             last_used: Instant::now(),
         });
     }
     start_idle_watcher(app);
+    Ok((guard, started.map(|started| started.elapsed())))
+}
+
+/// Load the approved worker and its model before opening an audio stream.
+pub(crate) fn prepare(app: &AppHandle, model: &RegistryModel) -> Result<Option<Duration>, String> {
+    let (mut guard, load_time) = session_for(app, model)?;
+    guard.as_mut().ok_or("worker not running")?.last_used = Instant::now();
+    Ok(load_time)
+}
+
+/// Transcribe 16 kHz mono samples with the selected library model.
+pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
+    let model = selected(app).ok_or("No library model selected")?;
+    transcribe_model(app, &model, samples)
+}
+
+pub(crate) fn explicit_cli_model(app: &AppHandle, id: &str) -> Option<RegistryModel> {
+    managed_selected(app, id).or_else(|| {
+        load_registry(app).ok()?.models.into_iter().find(|model| {
+            model.id == id && model.task == Task::SpeechRecognition && backend_for(model).is_some()
+        })
+    })
+}
+
+pub(crate) fn transcribe_model(
+    app: &AppHandle,
+    model: &RegistryModel,
+    samples: &[f32],
+) -> Result<String, String> {
+    let spec = managed::model(&model.id);
+    let settings = get_settings(app);
+    let (mut guard, _) = session_for(app, model)?;
     let session = guard.as_mut().ok_or("worker not running")?;
 
     let audio_path = std::env::temp_dir().join(format!("bolai-asr-{}.f32", std::process::id()));
     std::fs::write(&audio_path, worker::f32_bytes(samples)).map_err(|e| e.to_string())?;
+    // Installed models may run a large decoder on the CPU, where a minute of
+    // speech can take many minutes; allow for it rather than cutting the run.
+    let timeout = spec.map_or(RUN_TIMEOUT, |_| {
+        let audio_seconds = (samples.len() / 16_000) as u64;
+        (RUN_TIMEOUT + Duration::from_secs(audio_seconds * RUN_TIMEOUT_PER_AUDIO_SECOND))
+            .min(RUN_TIMEOUT_MAX)
+    });
+    let started = Instant::now();
     let result = session.proc.call(
         "transcribe",
         serde_json::json!({
             "audio_path": audio_path.to_string_lossy(),
+            "vad_enabled": settings.vad_enabled,
             "language": match spec {
                 Some(spec) if spec.language == "ur" => Some("ur".to_string()),
-                _ => worker_language(&settings.selected_language),
+                // Automatic detection stays automatic; an explicit language
+                // the model was not built for falls back to its own.
+                Some(spec) => worker_language(&settings.selected_language).map(|language| {
+                    if spec.languages.contains(&language.as_str()) {
+                        language
+                    } else {
+                        spec.language.to_string()
+                    }
+                }),
+                None => worker_language(&settings.selected_language),
             },
             "task": if settings.translate_to_english { "translate" } else { "transcribe" },
         }),
-        RUN_TIMEOUT,
+        timeout,
     );
     let _ = std::fs::remove_file(&audio_path);
+    log::debug!(
+        "Library ASR: model={} vad={} samples={} inference_ms={} success={}",
+        model.id,
+        settings.vad_enabled,
+        samples.len(),
+        started.elapsed().as_millis(),
+        result.is_ok()
+    );
     // Real text from this model and runtime is what "Verified" means.
     let spoke = result.as_ref().is_ok_and(|v| {
         v.get("text").and_then(|t| t.as_str()).is_some_and(|t| {
@@ -641,10 +778,10 @@ pub fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         })
     });
     if spoke {
-        let recorded = match &managed_base {
+        let recorded = match &session.managed_base {
             Some(base) => managed::mark_verified(base, &model.id),
             None => store::file_path(app)
-                .and_then(|p| super::validated::record(&p, &model.path, &runtime_sha)),
+                .and_then(|p| super::validated::record(&p, &model.path, &session.runtime_sha)),
         };
         if let Err(e) = recorded {
             log::warn!("Could not record the model validation: {e}");
@@ -690,6 +827,22 @@ mod tests {
         assert!(ensure_inside(base.path(), &ok).is_ok());
         let bad = serde_json::json!({ "paths": [inside, inside, outside.path()] });
         assert!(ensure_inside(base.path(), &bad).is_err());
+    }
+
+    #[test]
+    fn an_approved_environment_is_proposed_for_other_slots() {
+        let t = tempfile::tempdir().unwrap();
+        let venv = t.path().join("env");
+        std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+        std::fs::create_dir_all(venv.join("Lib/site-packages/only_here_pkg")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = x").unwrap();
+        let python = venv.join("Scripts").join("python.exe");
+        std::fs::write(&python, b"x").unwrap();
+        let mut reg = store::load(&t.path().join("none.json"));
+        reg.runtimes = super::super::compat::builtin_runtimes();
+        assert!(candidate_python(&reg, "only_here_pkg").is_none());
+        store::approve_runtime(&mut reg, "external-python-vosk", &python).unwrap();
+        assert!(candidate_python(&reg, "only_here_pkg").is_some());
     }
 
     #[test]

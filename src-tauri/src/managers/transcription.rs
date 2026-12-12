@@ -6,7 +6,7 @@ use crate::audio_toolkit::{
 use crate::chinese_script::{chinese_variety_for_text, convert_chinese_script};
 use crate::engine_supervisor::{
     CancelMark, DeviceInfo, DeviceSelector, EngineError, EngineSupervisor, LoadSpec, LoadedInfo,
-    Unloading,
+    MedAsrDecoderOptions, Unloading,
 };
 use crate::language_detection::speech::speech_head;
 use crate::language_detection::{
@@ -60,6 +60,13 @@ pub struct ModelStateEvent {
     pub model_id: Option<String>,
     pub model_name: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct ModelLoadTiming {
+    model_id: String,
+    model_name: String,
+    elapsed_ms: u64,
 }
 
 /// Live transcription snapshot emitted to the overlay during a streaming run.
@@ -331,7 +338,10 @@ impl TranscriptionManager {
                     let is_recording = app_handle_cloned
                         .try_state::<Arc<AudioRecordingManager>>()
                         .is_some_and(|a| a.is_recording());
-                    if is_recording || manager_cloned.job_active() {
+                    if is_recording
+                        || crate::computer_audio::is_running()
+                        || manager_cloned.job_active()
+                    {
                         manager_cloned.touch_activity();
                         continue;
                     }
@@ -742,6 +752,87 @@ impl TranscriptionManager {
         true
     }
 
+    /// Wait for the selected recognizer to be usable before starting capture.
+    /// Call off the microphone coordinator and the UI thread.
+    pub(crate) fn prepare_for_recording(
+        &self,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ModelLoadTiming>> {
+        let app = &self.app_handle;
+        let selected = get_settings(app).selected_model;
+        let library = crate::registry::external::selected(app);
+        let download_id = library
+            .as_ref()
+            .map_or(selected.as_str(), |model| &model.id);
+        while !cancelled.load(Ordering::Acquire)
+            && self
+                .model_manager
+                .get_model_info(download_id)
+                .is_some_and(|model| model.is_downloading)
+        {
+            thread::sleep(Duration::from_millis(100));
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let load_time = if let Some(model) = &library {
+            crate::registry::external::prepare(app, model).map_err(anyhow::Error::msg)?
+        } else {
+            if selected.is_empty() {
+                anyhow::bail!("Choose a speech model on the Models page before recording");
+            }
+            let loading = self.is_loading.lock().unwrap();
+            let mut loading = self
+                .loading_condvar
+                .wait_while(loading, |loading| *loading)
+                .unwrap();
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let reload = self.reload_model_on_next_use.swap(false, Ordering::AcqRel);
+            let load_time = if reload
+                || !self.is_model_loaded()
+                || self.get_current_model().as_deref() != Some(&selected)
+            {
+                *loading = true;
+                drop(loading);
+                let _guard = LoadingGuard {
+                    is_loading: self.is_loading.clone(),
+                    loading_condvar: self.loading_condvar.clone(),
+                };
+                let started = Instant::now();
+                self.load_model(&selected)?;
+                Some(started.elapsed())
+            } else {
+                None
+            };
+            self.touch_activity();
+            load_time
+        };
+        if get_settings(app).selected_model != selected
+            || crate::registry::external::selected(app)
+                .as_ref()
+                .map(|model| &model.id)
+                != library.as_ref().map(|model| &model.id)
+        {
+            anyhow::bail!(
+                "The selected model changed while preparing to record. Start recording again."
+            );
+        }
+        Ok(load_time.map(|time| ModelLoadTiming {
+            model_id: download_id.to_string(),
+            model_name: library
+                .as_ref()
+                .map(|model| model.name.clone())
+                .unwrap_or_else(|| {
+                    self.model_manager
+                        .get_model_info(&selected)
+                        .map_or_else(|| selected.clone(), |model| model.name)
+                }),
+            elapsed_ms: time.as_millis() as u64,
+        }))
+    }
+
     /// Ends when a model next loads.
     pub fn model_load_notice(
         &self,
@@ -1029,8 +1120,11 @@ impl TranscriptionManager {
             });
         }
 
-        // BOL AI: a selected library model is decoded by the external worker.
-        if crate::registry::external::is_active(&self.app_handle) {
+        // BOL AI: a selected library model is decoded by the external worker,
+        // unless `--transcribe-file --model ...` explicitly selected a model.
+        if std::env::var_os("BOLAI_CLI_EXPLICIT_MODEL").is_none()
+            && crate::registry::external::is_active(&self.app_handle)
+        {
             let text = crate::registry::external::transcribe(&self.app_handle, &audio)
                 .map_err(|e| anyhow::anyhow!(e))?;
             info!(
@@ -1069,14 +1163,7 @@ impl TranscriptionManager {
             elapsed_secs, audio_secs, speedup, translation_note
         );
 
-        if final_result.is_empty() {
-            info!("Transcription result is empty");
-        } else {
-            info!(
-                "Transcription result: {}",
-                crate::utils::redact_text(&final_result)
-            );
-        }
+        debug!("Transcription output length: {} bytes", final_result.len());
 
         self.maybe_unload_immediately("transcription");
 
@@ -1120,7 +1207,7 @@ impl TranscriptionManager {
             .get_current_model()
             .unwrap_or_else(|| settings.selected_model.clone());
         let plan = self.language_plan(&settings, &active_model, &info);
-        let setup = self.setup_for(&info, &settings, &plan, audio);
+        let setup = self.setup_for(&info, &settings, &plan, audio)?;
         Ok(BatchContext {
             info,
             settings,
@@ -1149,7 +1236,15 @@ impl TranscriptionManager {
         settings: &AppSettings,
         plan: &Plan,
         audio: &[f32],
-    ) -> RunSetup {
+    ) -> Result<RunSetup, EngineError> {
+        debug!(
+            "ASR setup: architecture={} vad={} engine={:?} tuning={:?} language_window_samples={}",
+            info.arch,
+            settings.vad_enabled,
+            settings.vad_backend,
+            settings.vad_tuning,
+            settings.language_detection_window_samples()
+        );
         // No VAD pass when the detector isn't there to use the speech.
         let speech = if !plan.detects() {
             Some(Vec::new())
@@ -1172,24 +1267,41 @@ impl TranscriptionManager {
             language.intent(),
             language.source
         );
-        run_setup(info, settings, language)
+        let mut setup = run_setup(info, settings, language);
+        if info.arch == "medasr" {
+            setup.medasr_decoder = crate::medasr_lm::resolve_decoder_options(
+                &self.app_handle,
+                settings.medasr_decoding_mode,
+            )
+            .map_err(EngineError::Failed)?;
+        }
+        Ok(setup)
     }
 
-    /// The first window of speech in `audio`: silence is always cut out by
-    /// VAD first, whatever `vad_enabled` says, so the window is all speech.
+    /// The first window of speech when VAD is enabled, otherwise the raw head.
     fn detection_speech(&self, settings: &AppSettings, audio: &[f32]) -> Vec<f32> {
-        create_smoothed_detector(settings.vad_backend, &self.app_handle)
-            .and_then(|mut vad| {
-                speech_head(
-                    &mut vad,
-                    audio,
-                    settings.language_detection_window_samples(),
-                )
-            })
-            .unwrap_or_else(|e| {
-                warn!("Language detection: VAD failed: {e:#}");
-                Vec::new()
-            })
+        if !settings.vad_enabled {
+            return audio[..audio
+                .len()
+                .min(settings.language_detection_window_samples())]
+                .to_vec();
+        }
+        create_smoothed_detector(
+            settings.vad_backend,
+            settings.vad_tuning.validate().unwrap_or_default(),
+            &self.app_handle,
+        )
+        .and_then(|mut vad| {
+            speech_head(
+                &mut vad,
+                audio,
+                settings.language_detection_window_samples(),
+            )
+        })
+        .unwrap_or_else(|e| {
+            warn!("Language detection: VAD failed: {e:#}");
+            Vec::new()
+        })
     }
 
     fn transcribe_cpp(
@@ -1214,12 +1326,18 @@ impl TranscriptionManager {
                     ChunkSetup::Ready(Box::new(setup)),
                     audio,
                     &active_model,
-                    settings.vad_backend,
+                    chunked::transcription_chunker(&self.app_handle, &settings),
                 )
                 .map_err(engine_error)?,
                 BatchDecode::Whole => {
                     let transcript = self
-                        .run_batch(mark, audio, &setup.run_options, &active_model)
+                        .run_batch(
+                            mark,
+                            audio,
+                            &setup.run_options,
+                            setup.medasr_decoder.as_ref(),
+                            &active_model,
+                        )
                         .map_err(engine_error)?;
                     (vec![transcript], setup)
                 }
@@ -1240,11 +1358,15 @@ impl TranscriptionManager {
         mark: CancelMark,
         pcm: Vec<f32>,
         run_options: &RunOptions,
+        medasr_decoder: Option<&MedAsrDecoderOptions>,
         active_model: &str,
     ) -> Result<Transcript, EngineError> {
         self.touch_activity();
-        self.engine
-            .transcribe_since(mark, pcm, run_options.clone())
+        let samples = pcm.len();
+        let started = Instant::now();
+        let result = self
+            .engine
+            .transcribe_since_with_medasr(mark, pcm, run_options.clone(), medasr_decoder.cloned())
             .inspect_err(|e| {
                 if !matches!(e, EngineError::Cancelled) {
                     self.forget_model_if_engine_dropped(active_model, &e.to_string());
@@ -1256,7 +1378,10 @@ impl TranscriptionManager {
                     transcript.text.clear();
                 }
                 transcript
-            })
+            });
+        debug!("ASR inference: model={active_model} medasr_enhanced={} samples={samples} elapsed_ms={} success={}",
+            medasr_decoder.is_some(), started.elapsed().as_millis(), result.is_ok());
+        result
     }
 }
 
@@ -1309,6 +1434,7 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
 /// configured on the loaded model, and what post-processing needs to know.
 struct RunSetup {
     run_options: RunOptions,
+    medasr_decoder: Option<MedAsrDecoderOptions>,
     /// The language every run uses, and how it was chosen.
     language: LanguageDecision,
     languages: Vec<String>,
@@ -1418,6 +1544,7 @@ fn run_setup(info: &LoadedInfo, settings: &AppSettings, language: LanguageDecisi
 
     RunSetup {
         run_options,
+        medasr_decoder: None,
         language,
         languages,
         applied_language_hint,

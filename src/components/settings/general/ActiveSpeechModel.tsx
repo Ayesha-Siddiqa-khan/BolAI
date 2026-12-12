@@ -9,8 +9,6 @@ import { useSettings } from "@/hooks/useSettings";
 const LIBRARY = "library:";
 const BUILT_IN = "builtin:";
 const URDU_ENGINES: Record<string, string> = {
-  "indic-lekhan-urdu-int8": "Sherpa ONNX",
-  "espnet-urdu-asr": "ESPnet",
   "indic-transcribe-core-onnx": "ONNX Runtime",
   "indicconformer-urdu-onnx": "ONNX Runtime",
 };

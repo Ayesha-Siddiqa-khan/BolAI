@@ -19,6 +19,7 @@ mod languages;
 mod llm_client;
 mod managed;
 mod managers;
+mod medasr_lm;
 mod memory;
 mod notices;
 mod overlay;
@@ -34,6 +35,7 @@ mod signal_handle;
 mod system_languages;
 mod transcription_coordinator;
 mod transcription_hook;
+mod translation;
 mod tray;
 mod tray_i18n;
 mod utils;
@@ -468,6 +470,31 @@ mod headless_guard_tests {
 /// path. Drives the same `TranscriptionManager::transcribe` the app uses; no
 /// mic, no VAD, no download. Returns a process exit code (0 ok, 1 runtime
 /// failure, 2 bad input/usage).
+#[tauri::command]
+async fn read_local_urdu_font(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    use tokio::io::AsyncReadExt;
+
+    let path = crate::portable::resolve_app_data(&app, "JameelNooriNastaleeq.ttf")
+        .map_err(|e| e.to_string())?;
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(tauri::ipc::Response::new(Vec::<u8>::new()));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    const MAX_FONT: usize = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take((MAX_FONT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_FONT || !bytes.starts_with(&[0, 1, 0, 0]) {
+        return Err("Invalid local Urdu TrueType font".into());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     use std::time::Instant;
 
@@ -540,6 +567,16 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
         return 0;
     };
 
+    if let Some(vad) = &args.vad {
+        let _ = settings::CLI_VAD.set(vad == "on");
+    }
+    if args.model.is_some() {
+        std::env::set_var("BOLAI_CLI_EXPLICIT_MODEL", "1");
+    }
+    if let Some(mode) = args.medasr_mode.as_deref() {
+        std::env::set_var("BOLAI_MEDASR_MODE", mode);
+    }
+
     // read_wav_samples reads 16-bit int samples and does no validation; the app
     // only ever saves 16 kHz mono 16-bit PCM, so reject anything else rather than
     // transcribe garbage / mis-time / mis-decode.
@@ -575,10 +612,16 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
 
     let tm = app.state::<Arc<TranscriptionManager>>();
 
-    let model_id = args
-        .model
-        .clone()
-        .unwrap_or_else(|| get_settings(app).selected_model);
+    let external = match args.model.as_deref() {
+        Some(id) => crate::registry::external::explicit_cli_model(app, id),
+        None => crate::registry::external::selected(app),
+    };
+    let model_id = args.model.clone().unwrap_or_else(|| {
+        external.as_ref().map_or_else(
+            || get_settings(app).selected_model,
+            |model| model.id.clone(),
+        )
+    });
     if model_id.is_empty() {
         eprintln!("error: no model selected (pass --model or pick one in the app)");
         return 2;
@@ -593,14 +636,50 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
         None => "settings".to_string(),
     };
 
+    let streaming = app
+        .state::<Arc<ModelManager>>()
+        .get_model_info(&model_id)
+        .is_some_and(|model| model.supports_streaming);
+    let inspected_settings = get_settings(app);
+    let original_samples = samples.len();
+    let preprocessing = Instant::now();
+    let samples = if args.vad.is_some() {
+        match crate::managers::audio::filter_wav_for_comparison(
+            app,
+            &inspected_settings,
+            samples,
+            streaming,
+        ) {
+            Ok(samples) => samples,
+            Err(error) => {
+                eprintln!("error: VAD replay failed: {error}");
+                return 1;
+            }
+        }
+    } else {
+        samples
+    };
+    let preprocess_ms = preprocessing.elapsed().as_millis() as u64;
+    log::debug!("WAV comparison: model={model_id} vad={} engine={:?} tuning={:?} received={original_samples} processed={} preprocess_ms={preprocess_ms}",
+        inspected_settings.vad_enabled, inspected_settings.vad_backend, inspected_settings.vad_tuning, samples.len());
+
     // Cold load (timed).
     let load_start = Instant::now();
-    if let Err(e) = tm.load_model_with_device(&model_id, device_index) {
+    let loaded = match &external {
+        Some(model) => crate::registry::external::prepare(app, model)
+            .map(|_| ())
+            .map_err(anyhow::Error::msg),
+        None => tm.load_model_with_device(&model_id, device_index),
+    };
+    if let Err(e) = loaded {
         eprintln!("error: load_model('{}') failed: {}", model_id, e);
         return 1;
     }
     let load_ms = load_start.elapsed().as_millis() as u64;
-    let bound_backend = tm.current_backend();
+    let bound_backend = external
+        .as_ref()
+        .map(|_| "library".to_owned())
+        .or_else(|| tm.current_backend());
 
     let runs = args.repeat.unwrap_or(1).max(1);
     let mut times_ms: Vec<u64> = Vec::new();
@@ -609,14 +688,19 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
         // If the model's unload-timeout is "Immediately", transcribe() unloads
         // the engine after each run; reload (untimed) so repeats keep working
         // and the inference timing below stays clean.
-        if !tm.is_model_loaded() {
+        if external.is_none() && !tm.is_model_loaded() {
             if let Err(e) = tm.load_model_with_device(&model_id, device_index) {
                 eprintln!("error: reload before run {} failed: {}", i + 1, e);
                 return 1;
             }
         }
         let t = Instant::now();
-        match tm.transcribe(samples.clone()) {
+        let result = match &external {
+            Some(model) => crate::registry::external::transcribe_model(app, model, &samples)
+                .map_err(anyhow::Error::msg),
+            None => tm.transcribe(samples.clone()),
+        };
+        match result {
             Ok(out) => text = out,
             Err(e) => {
                 eprintln!("error: transcribe failed: {}", e);
@@ -640,6 +724,10 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
                 "requested_device": requested_device,
                 "bound_backend": bound_backend,
                 "audio_secs": audio_secs,
+                "vad": inspected_settings.vad_enabled,
+                "samples_received": original_samples,
+                "samples_processed": samples.len(),
+                "preprocess_ms": preprocess_ms,
                 "load_ms": load_ms,
                 "transcribe_ms": times_ms,
                 "best_ms": best_ms,
@@ -742,7 +830,9 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_append_trailing_space_setting,
             shortcut::change_lazy_stream_close_setting,
             shortcut::change_vad_enabled_setting,
+            shortcut::change_vad_tuning_setting,
             shortcut::change_long_form_chunking_setting,
+            shortcut::change_computer_audio_output_mode_setting,
             shortcut::change_vad_backend_setting,
             shortcut::change_filler_word_removal_enabled_setting,
             shortcut::change_chinese_script_setting,
@@ -831,7 +921,14 @@ pub fn run(cli_args: CliArgs) {
             commands::history::clear_history,
             commands::models::get_managed_model_details,
             commands::models::accept_model_licence,
+            commands::models::import_managed_model_files,
             commands::models::set_managed_storage_dir,
+            commands::models::get_medasr_lm_status,
+            commands::models::accept_medasr_lm_licence,
+            commands::models::import_medasr_lm,
+            commands::models::download_medasr_lm,
+            commands::models::remove_medasr_lm,
+            commands::models::change_medasr_decoding_mode_setting,
             commands::history::get_recording_duration,
             commands::history::retry_history_entry_transcription,
             commands::history::cancel_history_entry_transcription,
@@ -867,6 +964,8 @@ pub fn run(cli_args: CliArgs) {
         .expect("Failed to export typescript bindings");
 
     let invoke_handler = specta_builder.invoke_handler();
+    let local_font_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+        tauri::generate_handler![read_local_urdu_font];
 
     // The headless path must run as its own instance (see the single-instance
     // note below), not forward to an already-running app.
@@ -1213,7 +1312,13 @@ pub fn run(cli_args: CliArgs) {
             }
             _ => {}
         })
-        .invoke_handler(invoke_handler)
+        .invoke_handler(move |invoke| {
+            if invoke.message.command() == "read_local_urdu_font" {
+                local_font_handler(invoke)
+            } else {
+                invoke_handler(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 

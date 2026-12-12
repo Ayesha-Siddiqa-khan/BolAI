@@ -597,6 +597,13 @@
         "duplicate": "\"{{word}}\" уже существует"
       },
       "voiceActivityDetection": {
+        "tuning": "VAD tuning",
+        "threshold": "Speech detection threshold",
+        "speech": "Minimum speech duration (ms)",
+        "silence": "Minimum silence duration (ms)",
+        "padding": "Speech padding (ms)",
+        "restore": "Restore default VAD settings",
+        "defaultsHint": "Leave a field blank to use the capture and long-form defaults. Both Silero and Earshot support these controls.",
         "title": "Определение голосовой активности",
         "description": "Отфильтровывает тишину из записей. Модели с поддержкой потоковой обработки используют более длинный «хвост» VAD; отключение VAD записывает необработанный звук."
       },
@@ -993,6 +1000,8 @@
   "overlay": {
     "transcribing": "Расшифровка...",
     "processing": "Обработка...",
+    "recording": "Запись",
+    "recordingSpeakNow": "Запись · Говорите сейчас",
     "loadingModel": "Загрузка модели..."
   },
   "secureInput": {
@@ -1091,6 +1100,9 @@
   },
   "managedModels": {
     "urduSection": "Рекомендуемые модели для урду",
+    "medicalSection": "Recommended Medical Models",
+    "medicalNote": "Medical models are evaluated on published benchmarks, not on your audio. Check the hardware requirements before downloading; accuracy varies by dataset and is never guaranteed.",
+    "requirements": "Hardware requirements",
     "section": "Recommended lightweight English models",
     "aboutTitle": "Model Licences and Third-Party Acknowledgements",
     "acceptAndDownload": "Accept and download",
@@ -1123,15 +1135,29 @@
     "speed": "Speed: {{value}} MB/s",
     "elapsed": "Time elapsed: {{time}}",
     "storageTitle": "Model storage",
-    "currentFolder": "Current folder:"
+    "currentFolder": "Current folder:",
+    "importedFiles": "Imported files",
+    "importDone": "Imported and verified",
+    "importNeeded": "The publisher does not host these files, so they have to be brought in from a folder you saved:",
+    "importFiles": "Choose folder",
+    "importing": "Importing",
+    "importSource": "Official model page"
   },
   "computerAudio": {
+    "modelLoadTimes": "Последнее время загрузки моделей",
     "title": "Computer Audio",
     "description": "Turn a video, call or any sound your computer plays into text, or transcribe an audio or video file. It uses your selected speech model, on this computer. Everything you hear is captured, including notifications.",
     "start": "Start listening",
     "stop": "Stop",
     "chooseFile": "Choose audio or video file",
     "typeIntoApps": "Also type the text into the app where my cursor is. Switching windows moves the text there too.",
+    "typeIntoFirstField": "Also type the text into another app.",
+    "lockTypingTarget": "Lock typing to the first text field I click",
+    "typingTarget": {
+      "waiting": "Click a writable text field in another app to start typing there.",
+      "locked": "Text field locked. You can switch windows.",
+      "unavailable": "The locked field is unavailable. New text will still appear here."
+    },
     "writeToFile": "Also write to a text file",
     "noFile": "Stop writing to this file",
     "listening": "Listening. Phrases waiting: {{count}}",
@@ -1141,6 +1167,47 @@
     "copy": "Copy",
     "save": "Save as text file",
     "clear": "Clear",
-    "model": "Speech model: {{name}} (change it on the Models page)"
+    "model": "Speech model: {{name}} (change it on the Models page)",
+    "outputMode": "Output",
+    "outputModeOriginal": "Original text",
+    "outputModeTranslateToUrdu": "Translate to Urdu",
+    "outputModeTranslateToEnglish": "Translate to English",
+    "outputModeOriginalAndTranslation": "Original + translation",
+    "translation": {
+      "heading": "Translation models",
+      "description": "Translation happens on this computer. Download the direction you need; the model runs once for every phrase.",
+      "englishToUrdu": "English → Urdu",
+      "urduToEnglish": "Urdu → English",
+      "download": "Download",
+      "downloading": "Downloading",
+      "remove": "Remove",
+      "cancel": "Cancel"
+    }
+  },
+  "medasrDecoding": {
+    "label": "MedASR Decoding",
+    "standard": "Standard",
+    "enhanced": "Enhanced (KenLM)",
+    "lmReady": "lm_6.kenlm ready (704 MB)",
+    "lmMissing": "KenLM model not installed",
+    "enhancedUnavailable": "Enhanced MedASR is unavailable. Import lm_6.kenlm or switch to Standard.",
+    "getLm": "Get KenLM (704 MB)",
+    "removeLm": "Forget KenLM file",
+    "dialogTitle": "Enhanced MedASR (Google 6-gram KenLM)",
+    "dialogDescription": "Standard uses greedy CTC with the 121 MB MedASR weights. Enhanced reuses those weights for beam search with Google's 704 MB lm_6.kenlm, for approximately 825 MB in total. Accept Google's Health AI Developer Foundations Terms on Hugging Face to get the language model, then import the file into BOL AI.",
+    "viewTerms": "Health AI Developer Foundations Terms",
+    "viewRepo": "Open google/medasr on Hugging Face",
+    "agreeTerms": "I have accepted Google's Health AI Developer Foundations Terms for google/medasr.",
+    "hfTokenLabel": "Hugging Face access token (optional, for direct download)",
+    "hfTokenPlaceholder": "hf_...",
+    "importFile": "Import lm_6.kenlm",
+    "downloadLm": "Download (704 MB)",
+    "downloading": "Downloading...",
+    "installLabel": "Choose an installation",
+    "standardVariant": "Standard (121 MB)",
+    "completeVariant": "Complete (~825 MB)",
+    "chooseVariant": "Standard or Complete",
+    "downloadingModel": "Downloading MedASR · {{percent}}%",
+    "variantsHint": "Complete also downloads the 704 MB KenLM for Enhanced decoding. Importing the KenLM file yourself stays available."
   }
 }

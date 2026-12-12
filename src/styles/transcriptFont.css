@@ -1,0 +1,14 @@
+.transcript-font {
+  font-family:
+    "BOL AI local Urdu", "BOL AI Nastaleeq",
+    var(--transcript-fallback, var(--font-ui, system-ui)), sans-serif;
+}
+
+.transcript-font:dir(rtl) {
+  font-style: normal;
+  /* Nastaleeq stacks marks above and below the baseline, so it needs more
+     room than the Latin UI font, and it reads better a touch larger. */
+  line-height: 1.9;
+  font-size: 1.08em;
+  text-align: start;
+}

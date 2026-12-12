@@ -15,6 +15,7 @@ import { Legend } from "./Legend";
 import { useModelEntries } from "./modelEntries";
 import LibraryModels from "@/features/registry/LibraryModels";
 import { LicenceDialog, ManagedExtras, ManagedFooter } from "./managedModels";
+import { MedAsrExtras } from "./MedAsrExtras";
 
 /** Past this many models on disk, the rest fold under "Show N more". */
 const YOURS_LIMIT = 5;
@@ -86,7 +87,9 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
   );
 
   const managedIds = new Set(
-    [...lists.managed, ...lists.managedUrdu].map((e) => e.id),
+    [...lists.managed, ...lists.managedUrdu, ...lists.medicalManaged].map(
+      (e) => e.id,
+    ),
   );
   const managed: TableSection = {
     key: "managed",
@@ -100,11 +103,19 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     rows: searching ? keep(lists.managedUrdu) : lists.managedUrdu,
     after: <ManagedFooter ids={lists.managedUrdu.map((e) => e.id)} />,
   };
+  const medical: TableSection = {
+    key: "managed-medical",
+    label: t("managedModels.medicalSection"),
+    rows: searching ? keep(lists.medical) : lists.medical,
+    note: t("managedModels.medicalNote"),
+    after: <ManagedFooter ids={lists.medicalManaged.map((e) => e.id)} />,
+  };
 
   const sections: TableSection[] = searching
     ? [
         managed,
         urdu,
+        medical,
         {
           key: "yours",
           label: t("settings.models.sections.yours"),
@@ -130,6 +141,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     : [
         managed,
         urdu,
+        medical,
         {
           key: "yours",
           label: (
@@ -188,6 +200,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
           <React.Fragment key={e.id}>
             <ModelRow entry={e} />
             {managedIds.has(e.id) && <ManagedExtras id={e.id} />}
+            {e.model?.id === "medasr" && <MedAsrExtras />}
           </React.Fragment>
         )}
         actionsHead={<Legend tier={facts.tier} />}

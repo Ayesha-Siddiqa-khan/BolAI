@@ -22,6 +22,29 @@ pub struct RemoteFile {
     pub sha256: &'static str,
 }
 
+/// One file the catalogue cannot download because no public repository
+/// publishes it. The user imports it from a folder they saved, and it is
+/// checked against the pinned size and SHA-256 before it is used.
+pub struct LocalFile {
+    /// Path relative to the model's folder, exactly as the worker expects it.
+    pub path: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+/// A pinned native archive (a runtime binary, not a Python wheel) unpacked
+/// under `<base>/runtimes/native/<dir>`. Its publisher's release asset is
+/// fetched directly, so it cannot be substituted by a mirror.
+pub struct NativeAsset {
+    pub url: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+    /// Folder under `<base>/runtimes/native`.
+    pub dir: &'static str,
+    /// File that must exist after unpacking, relative to `dir`.
+    pub marker: &'static str,
+}
+
 pub struct ManagedModel {
     pub id: &'static str,
     pub name: &'static str,
@@ -32,13 +55,27 @@ pub struct ManagedModel {
     pub runtime_licence: &'static str,
     pub permitted_use: &'static str,
     pub licence_url: &'static str,
+    /// What the machine needs, shown before and after installing. Empty when
+    /// the model has no special requirement.
+    pub requirements: &'static str,
     pub files: &'static [RemoteFile],
+    /// Files the catalogue cannot download, imported by the user instead.
+    pub local_files: &'static [LocalFile],
+    /// Where the user gets `local_files`. Empty when nothing has to be imported.
+    pub source_url: &'static str,
+    /// Files an earlier catalogue entry installed that this one no longer uses.
+    /// They are deleted once the install finishes, so an update does not leave
+    /// the old weights behind.
+    pub obsolete_files: &'static [&'static str],
+    /// Native binaries the model needs, installed next to the shared runtime.
+    pub assets: &'static [NativeAsset],
+    /// The main language, used to route dictation to this model.
     pub language: &'static str,
+    /// Every language the publisher documents, for the Models page.
+    pub languages: &'static [&'static str],
     pub runtime: Runtime,
 }
 
-const PHONON_REPO: &str = "FermionResearch/Phonon-2.5-English";
-const PHONON_REV: &str = "da200358d638886bc96c758c672ad5568828b119";
 const BARK_REPO: &str = "ConwayResearch/Underdog-Bark-3.0-Clean";
 const BARK_REV: &str = "73775471a9410b75ceb2401e837861dac12bd76d";
 const PARAKEET_REPO: &str = "nvidia/parakeet-tdt-0.6b-v3";
@@ -75,44 +112,29 @@ macro_rules! parakeet {
     };
 }
 
+mod medical;
+pub mod translation;
 mod urdu;
 
 const ENGLISH_MODELS: &[ManagedModel] = &[
-    ManagedModel {
-        id: "phonon-2.5-english",
-        name: "Phonon 2.5 English",
-        description: "Lightweight English dictation on the CPU. CC BY 4.0.",
-        backend: "fermion",
-        language: "en",
-        runtime: Runtime::English,
-        revision: PHONON_REV,
-        licence: "CC BY 4.0",
-        runtime_licence: "Apache-2.0 (Fermion engine)",
-        permitted_use: "Use, including commercial use, with attribution, subject to the licence terms.",
-        licence_url: "https://huggingface.co/FermionResearch/Phonon-2.5-English/blob/da200358d638886bc96c758c672ad5568828b119/LICENSE-WEIGHTS-CC-BY-4.0.txt",
-        files: &[
-            pinned!(PHONON_REPO, PHONON_REV, "phonon-2.5-en.fsq", 157616598,
-                "87dacb412f42c736967345a42455c05fa7b1835fd2d0b40ce2fbfbfd415bdadd"),
-            pinned!(PHONON_REPO, PHONON_REV, "LICENSE-WEIGHTS-CC-BY-4.0.txt", 18657,
-                "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"),
-            pinned!(PHONON_REPO, PHONON_REV, "LICENSE-CODE-Apache-2.0.txt", 11358,
-                "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
-            pinned!(PHONON_REPO, PHONON_REV, "NOTICE", 2657,
-                "76cdb0a2b0493d1d551d164314361839605fda714dd96e3a83735d6975673c45"),
-        ],
-    },
     ManagedModel {
         id: "underdog-bark-3.0-clean",
         name: "Underdog Bark 3.0 Clean",
         description: "English dictation with speech clean-up. Non-commercial use only (CC BY-NC 4.0).",
         backend: "bark",
         language: "en",
+        languages: &["en"],
         runtime: Runtime::English,
+        assets: &[],
+        local_files: &[],
+        source_url: "",
+        obsolete_files: &[],
         revision: BARK_REV,
         licence: "CC BY-NC 4.0",
         runtime_licence: "See About: runtime components",
         permitted_use: "Personal and non-commercial use only, subject to the CC BY-NC 4.0 licence. Commercial use requires separate permission.",
         licence_url: "https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Clean/blob/73775471a9410b75ceb2401e837861dac12bd76d/LICENSE",
+        requirements: "",
         files: &[
             pinned!(BARK_REPO, BARK_REV, "model.bark", 179458613,
                 "b67ca90d94b79a36af4616f1cb3f241884925de7aa9f3e673a8d5c6c4cfd3436"),
@@ -148,34 +170,25 @@ pub const LOCK: &str = include_str!("../resources/managed/requirements-win64.loc
 #[derive(Clone, Copy)]
 pub enum Runtime {
     English,
-    UrduOnnx,
-    Espnet,
+    /// The shared CPU ONNX environment, first shipped for the Urdu speech
+    /// models. Its folder keeps that name so existing installs are reused and
+    /// the translation models do not need a second environment.
+    Onnx,
 }
 
 impl Runtime {
     fn name(self) -> &'static str {
         match self {
             Self::English => "asr",
-            Self::UrduOnnx => "asr-urdu-onnx",
-            Self::Espnet => "asr-espnet",
-        }
-    }
-
-    pub fn python_version(self) -> &'static str {
-        match self {
-            Self::Espnet => "3.12.13",
-            _ => PYTHON_VERSION,
+            Self::Onnx => "asr-urdu-onnx",
         }
     }
 
     pub fn lock(self) -> &'static str {
         match self {
             Self::English => LOCK,
-            Self::UrduOnnx => {
+            Self::Onnx => {
                 include_str!("../resources/managed/requirements-urdu-onnx-win64.lock")
-            }
-            Self::Espnet => {
-                include_str!("../resources/managed/requirements-urdu-espnet-win64.lock")
             }
         }
     }
@@ -203,7 +216,17 @@ pub const RUNTIME_ESTIMATE: u64 = 1_300_000_000;
 pub const INSTALL_HEADROOM: u64 = 1_200_000_000;
 
 pub fn models() -> impl Iterator<Item = &'static ManagedModel> {
-    ENGLISH_MODELS.iter().chain(urdu::MODELS)
+    ENGLISH_MODELS
+        .iter()
+        .chain(urdu::MODELS)
+        .chain(medical::MODELS)
+        .chain(translation::MODELS)
+}
+
+/// The models dictation and file transcription can run. Translation models are
+/// installed the same way but never offered as a speech model.
+pub fn asr_models() -> impl Iterator<Item = &'static ManagedModel> {
+    models().filter(|model| !model.is_translation())
 }
 
 pub fn model(id: &str) -> Option<&'static ManagedModel> {
@@ -211,8 +234,54 @@ pub fn model(id: &str) -> Option<&'static ManagedModel> {
 }
 
 impl ManagedModel {
+    /// A text-to-text model used by Computer Audio output, not a speech model.
+    pub fn is_translation(&self) -> bool {
+        self.backend == "indictrans_onnx"
+    }
+
     pub fn weight_bytes(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
+    }
+
+    pub fn asset_bytes(&self) -> u64 {
+        self.assets.iter().map(|a| a.size).sum()
+    }
+
+    /// Everything the app fetches itself, before the shared runtime.
+    pub fn download_bytes(&self) -> u64 {
+        self.weight_bytes() + self.asset_bytes()
+    }
+
+    /// Bytes the user has to bring in themselves.
+    pub fn import_bytes(&self) -> u64 {
+        self.local_files.iter().map(|f| f.size).sum()
+    }
+
+    /// Everything this model puts on disk, before the shared runtime.
+    pub fn footprint_bytes(&self) -> u64 {
+        self.download_bytes() + self.import_bytes()
+    }
+
+    /// Imported files that are absent or the wrong size.
+    pub fn missing_imports(&self, base: &Path) -> Vec<&'static LocalFile> {
+        self.local_files
+            .iter()
+            .filter(|file| {
+                !std::fs::metadata(model_dir(base, self.id).join(file.path))
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+            })
+            .collect()
+    }
+
+    /// Urdu models and every model that needs an installed native binary are
+    /// checked down to the byte; the Bark model keeps its older, looser check.
+    pub fn checks_sizes(&self) -> bool {
+        self.backend != "bark"
+    }
+
+    /// A full SHA-256 pass per start is only affordable for the small models.
+    pub fn verify_files_on_start(&self) -> bool {
+        self.language == "ur" && !self.is_translation()
     }
 
     pub fn verify_files(&self, base: &Path) -> Result<(), String> {
@@ -227,7 +296,27 @@ impl ManagedModel {
                 return Err(format!("Model file failed verification: {}", file.path));
             }
         }
+        // Imported files are hashed when they are imported; re-reading several
+        // gigabytes on every start would only slow the first dictation down.
+        if let Some(file) = self.missing_imports(base).first() {
+            return Err(format!("Model file failed verification: {}", file.path));
+        }
         Ok(())
+    }
+}
+
+impl NativeAsset {
+    /// Written only after the whole archive is unpacked, so an extraction cut
+    /// short by a quit or a crash is not mistaken for a complete runtime.
+    pub const STAMP: &str = ".bolai-complete";
+
+    pub fn target(&self, base: &Path) -> PathBuf {
+        base.join("runtimes").join("native").join(self.dir)
+    }
+
+    pub fn is_installed(&self, base: &Path) -> bool {
+        let dir = self.target(base);
+        dir.join(self.marker).is_file() && dir.join(Self::STAMP).is_file()
     }
 }
 
@@ -239,6 +328,61 @@ impl RemoteFile {
             self.repo, self.revision, self.name
         )
     }
+}
+
+/// Copy the files a model cannot download from a folder the user chose. Each
+/// file is checked against its pinned size and SHA-256 before it is moved into
+/// place, so a wrong or partial copy is refused instead of loaded.
+pub fn import_local_files(spec: &ManagedModel, base: &Path, folder: &Path) -> Result<(), String> {
+    let missing = spec.missing_imports(base);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !folder.is_dir() {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    let target = model_dir(base, spec.id);
+    for file in missing {
+        let name = Path::new(file.path)
+            .file_name()
+            .ok_or_else(|| format!("bad file path: {}", file.path))?;
+        // Accept the folder as downloaded (the file may sit one level down, as
+        // in `model/`) as well as the file picked on its own.
+        let source = [folder.join(file.path), folder.join(name)]
+            .into_iter()
+            .find(|candidate| candidate.is_file());
+        let source = source.ok_or_else(|| {
+            format!(
+                "{} was not found in {}",
+                name.to_string_lossy(),
+                folder.display()
+            )
+        })?;
+        let size = std::fs::metadata(&source).map_err(|e| e.to_string())?.len();
+        if size != file.size {
+            return Err(format!(
+                "{} is {size} bytes, expected {}",
+                name.to_string_lossy(),
+                file.size
+            ));
+        }
+        let destination = target.join(file.path);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let partial = destination.with_extension("partial");
+        std::fs::copy(&source, &partial).map_err(|e| e.to_string())?;
+        let hash = crate::registry::store::sha256_file(&partial)?;
+        if hash != file.sha256 {
+            let _ = std::fs::remove_file(&partial);
+            return Err(format!(
+                "{} does not match the published file (SHA-256)",
+                name.to_string_lossy()
+            ));
+        }
+        std::fs::rename(&partial, &destination).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The storage folder: the chosen one, else `%LOCALAPPDATA%\<app id>`.
@@ -294,11 +438,13 @@ pub fn installed(base: &Path, id: &str) -> Option<Installed> {
     let record: Installed = serde_json::from_str(&text).ok()?;
     (record.revision == spec.revision
         && record.python(spec, base).is_file()
-        && (spec.language != "ur"
+        && (!spec.checks_sizes()
             || spec.files.iter().all(|file| {
                 std::fs::metadata(model_dir(base, id).join(file.path))
                     .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
-            })))
+            }))
+        && spec.missing_imports(base).is_empty()
+        && spec.assets.iter().all(|asset| asset.is_installed(base)))
     .then_some(record)
 }
 
@@ -332,23 +478,35 @@ fn acceptances(path: &Path) -> std::collections::BTreeMap<String, Acceptance> {
 
 /// Whether the licence of exactly this revision was accepted here.
 pub fn licence_accepted(app: &AppHandle, id: &str) -> bool {
-    let (Some(spec), Ok(path)) = (model(id), acceptance_file(app)) else {
-        return false;
-    };
-    acceptances(&path)
-        .get(id)
-        .is_some_and(|a| a.revision == spec.revision)
+    model(id).is_some_and(|spec| asset_licence_accepted(app, id, spec.revision))
+}
+
+pub(crate) fn asset_licence_accepted(app: &AppHandle, id: &str, revision: &str) -> bool {
+    acceptance_file(app).is_ok_and(|path| {
+        acceptances(&path)
+            .get(id)
+            .is_some_and(|a| a.revision == revision)
+    })
 }
 
 pub fn accept_licence(app: &AppHandle, id: &str) -> Result<(), String> {
     let spec = model(id).ok_or("Unknown model")?;
+    accept_asset_licence(app, id, spec.revision, spec.licence)
+}
+
+pub(crate) fn accept_asset_licence(
+    app: &AppHandle,
+    id: &str,
+    revision: &str,
+    licence: &str,
+) -> Result<(), String> {
     let path = acceptance_file(app)?;
     let mut all = acceptances(&path);
     all.insert(
         id.to_string(),
         Acceptance {
-            revision: spec.revision.to_string(),
-            licence: spec.licence.to_string(),
+            revision: revision.to_string(),
+            licence: licence.to_string(),
             accepted_at: chrono::Utc::now().to_rfc3339(),
         },
     );
@@ -405,6 +563,7 @@ pub struct ManagedModelDetails {
     pub runtime_licence: String,
     pub permitted_use: String,
     pub licence_url: String,
+    pub requirements: String,
     pub licence_accepted: bool,
     pub installed: bool,
     /// Dictation has produced text with this installation.
@@ -412,6 +571,11 @@ pub struct ManagedModelDetails {
     /// Model folder plus the shared runtime, measured.
     pub installed_bytes: f64,
     pub weight_bytes: f64,
+    /// Bytes the user has to import themselves, and which ones are still absent.
+    pub import_bytes: f64,
+    pub missing_imports: Vec<String>,
+    /// Where the imported files come from. Empty when nothing is imported.
+    pub source_url: String,
     pub runtime_bytes: f64,
     /// True when `runtime_bytes` is measured rather than estimated.
     pub runtime_measured: bool,
@@ -429,7 +593,12 @@ pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String>
         |record| record.python(spec, &base),
     );
     let measured = python.is_file();
-    let runtime_size = dir_size(&spec.runtime.dir(&base));
+    let runtime_size = dir_size(&spec.runtime.dir(&base))
+        + spec
+            .assets
+            .iter()
+            .map(|asset| dir_size(&asset.target(&base)))
+            .sum::<u64>();
     let model_size = dir_size(&model_dir(&base, id));
     Ok(ManagedModelDetails {
         id: id.to_string(),
@@ -438,6 +607,7 @@ pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String>
         runtime_licence: spec.runtime_licence.to_string(),
         permitted_use: spec.permitted_use.to_string(),
         licence_url: spec.licence_url.to_string(),
+        requirements: spec.requirements.to_string(),
         licence_accepted: licence_accepted(app, id),
         installed: is_installed(app, id),
         verified: model_dir(&base, id).join("verified").is_file(),
@@ -448,6 +618,13 @@ pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String>
                 0
             }) as f64,
         weight_bytes: spec.weight_bytes() as f64,
+        import_bytes: spec.import_bytes() as f64,
+        missing_imports: spec
+            .missing_imports(&base)
+            .iter()
+            .map(|file| file.path.to_string())
+            .collect(),
+        source_url: spec.source_url.to_string(),
         runtime_bytes: if measured {
             runtime_size as f64
         } else {
@@ -462,13 +639,24 @@ pub fn details(app: &AppHandle, id: &str) -> Result<ManagedModelDetails, String>
 
 /// Remove a model. The shared runtime goes only with the last one.
 pub fn remove(base: &Path, id: &str) -> std::io::Result<()> {
-    model(id).ok_or(std::io::ErrorKind::NotFound)?;
+    let spec = model(id).ok_or(std::io::ErrorKind::NotFound)?;
     let gone = |p: PathBuf| match std::fs::remove_dir_all(p) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     };
     gone(model_dir(base, id))?;
     gone(base.join("downloads").join(id))?;
+    // A native binary another installed model still needs stays.
+    for asset in spec.assets {
+        let shared = models().any(|m| {
+            m.id != id
+                && m.assets.iter().any(|a| a.dir == asset.dir)
+                && installed(base, m.id).is_some()
+        });
+        if !shared {
+            gone(asset.target(base))?;
+        }
+    }
     if models().all(|m| installed(base, m.id).is_none()) {
         gone(base.join("runtimes"))?;
         gone(base.join("downloads"))?;
@@ -489,8 +677,105 @@ mod tests {
                 assert!(f.url().contains(f.revision));
                 assert!(!f.path.contains(".."));
             }
+            for f in m.local_files {
+                assert_eq!(f.sha256.len(), 64, "{}", f.path);
+                assert!(f.size > 0, "{}", f.path);
+                assert!(!f.path.contains(".."));
+                assert!(!f.path.starts_with('/') && !f.path.contains(':'));
+            }
+            // A model that needs an import says where it comes from.
+            assert!(
+                m.local_files.is_empty() || m.source_url.starts_with("https://"),
+                "{} needs a source for its imported files",
+                m.id
+            );
         }
         assert!(LOCK.contains("--hash=sha256:"));
+    }
+
+    #[test]
+    fn an_imported_file_is_checked_before_it_is_used() {
+        const TEST: ManagedModel = ManagedModel {
+            id: "import-test",
+            name: "Import test",
+            description: "",
+            backend: "canary_onnx",
+            revision: "0000000000000000000000000000000000000000",
+            licence: "",
+            runtime_licence: "",
+            permitted_use: "",
+            licence_url: "",
+            requirements: "",
+            files: &[],
+            local_files: &[LocalFile {
+                path: "model/encoder_fp32.onnx",
+                size: 5,
+                sha256: "528fbb598516a34a6bf4cf94993d48f36d7804a687efbdfacf0af4bc8fd6ec0c",
+            }],
+            source_url: "https://example.invalid/model",
+            obsolete_files: &[],
+            assets: &[],
+            language: "ur",
+            languages: &["ur"],
+            runtime: Runtime::Onnx,
+        };
+        let base = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        assert_eq!(TEST.missing_imports(base.path()).len(), 1);
+
+        // A wrong file is refused and nothing is left behind.
+        std::fs::write(saved.path().join("encoder_fp32.onnx"), b"wrong").unwrap();
+        assert!(import_local_files(&TEST, base.path(), saved.path()).is_err());
+        assert_eq!(TEST.missing_imports(base.path()).len(), 1);
+
+        // The right one is accepted from a folder that also holds its parent
+        // directories, as the model is downloaded.
+        std::fs::create_dir_all(saved.path().join("model")).unwrap();
+        std::fs::write(saved.path().join("model/encoder_fp32.onnx"), b"bolai").unwrap();
+        import_local_files(&TEST, base.path(), saved.path()).unwrap();
+        assert!(TEST.missing_imports(base.path()).is_empty());
+        assert!(model_dir(base.path(), TEST.id)
+            .join("model/encoder_fp32.onnx")
+            .is_file());
+    }
+
+    #[test]
+    fn medical_models_are_pinned_and_complete() {
+        assert_eq!(medical::MODELS.len(), 4);
+        let mut ids = std::collections::HashSet::new();
+        for m in medical::MODELS {
+            assert!(ids.insert(m.id), "duplicate model id {}", m.id);
+            assert!(!m.requirements.is_empty(), "{} has no requirements", m.id);
+            assert!(
+                m.languages.contains(&m.language),
+                "{} does not list its main language",
+                m.id
+            );
+            assert!(
+                matches!(m.runtime, Runtime::English),
+                "{} should share the English runtime",
+                m.id
+            );
+            assert!(!m.files.is_empty(), "{} has no files", m.id);
+            for f in m.files {
+                assert_eq!(f.sha256.len(), 64, "{}", f.name);
+                assert_eq!(f.revision.len(), 40, "{}", f.name);
+                assert!(!f.revision.is_empty());
+                assert!(f.url().starts_with("https://huggingface.co/"));
+            }
+            for a in m.assets {
+                assert!(a.url.starts_with("https://github.com/"));
+                assert_eq!(a.sha256.len(), 64, "{}", a.dir);
+                assert!(!a.marker.is_empty());
+                assert!(!a.dir.contains(".."));
+            }
+            assert_eq!(
+                m.download_bytes(),
+                m.weight_bytes() + m.asset_bytes(),
+                "{}",
+                m.id
+            );
+        }
     }
 
     #[test]
@@ -500,22 +785,40 @@ mod tests {
         let python = Runtime::English.python(base);
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, b"x").unwrap();
-        for m in ENGLISH_MODELS {
-            std::fs::create_dir_all(model_dir(base, m.id)).unwrap();
+        let bark = model("underdog-bark-3.0-clean").unwrap();
+        let omi = model("omi-med-stt-q8").unwrap();
+        for m in [bark, omi] {
+            let dir = model_dir(base, m.id);
+            std::fs::create_dir_all(&dir).unwrap();
+            // Sparse files are enough: only their lengths are checked.
+            for f in m.files {
+                let path = dir.join(f.path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::File::create(&path)
+                    .unwrap()
+                    .set_len(f.size)
+                    .unwrap();
+            }
+            for a in m.assets {
+                let path = a.target(base).join(a.marker);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"x").unwrap();
+                std::fs::write(a.target(base).join(NativeAsset::STAMP), b"").unwrap();
+            }
             let record = Installed {
                 revision: m.revision.into(),
                 python_sha256: "h".into(),
                 development_python: None,
             };
             std::fs::write(
-                model_dir(base, m.id).join("installed.json"),
+                dir.join("installed.json"),
                 serde_json::to_string(&record).unwrap(),
             )
             .unwrap();
         }
-        remove(base, ENGLISH_MODELS[0].id).unwrap();
+        remove(base, bark.id).unwrap();
         assert!(python.is_file());
-        remove(base, ENGLISH_MODELS[1].id).unwrap();
+        remove(base, omi.id).unwrap();
         assert!(!python.exists());
     }
 }

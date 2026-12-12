@@ -29,6 +29,10 @@ export interface Lists {
   /** Installed and run by BOL AI itself; listed whether on disk or not. */
   managed: Entry[];
   managedUrdu: Entry[];
+  /** Medical models: curated MedASR plus the ones BOL AI installs. */
+  medical: Entry[];
+  /** The managed part of `medical`, for the install controls. */
+  medicalManaged: Entry[];
   /** On disk: the one in use first, then best fit; custom and old last. */
   yours: Entry[];
   /** Curated, not on disk, hearing all your languages: the picks first. */
@@ -38,6 +42,20 @@ export interface Lists {
   /** Not curated, not on disk: only found by searching. */
   untested: Entry[];
 }
+
+/** The medical section, in the order the catalogue presents it. */
+const MEDICAL_ORDER = [
+  "medasr",
+  "omi-med-stt-q8",
+  "vibevoice-asr-q4",
+  "whisper-large-v3-medical",
+  "parrotlet-a-2.5-pro",
+] as const;
+const MEDICAL_IDS = new Set<string>(MEDICAL_ORDER);
+const medicalRank = (id: string) => {
+  const index = MEDICAL_ORDER.indexOf(id as (typeof MEDICAL_ORDER)[number]);
+  return index === -1 ? MEDICAL_ORDER.length : index;
+};
 
 const KIND_ORDER = { curated: 0, catalog: 0, custom: 1, legacy: 2 } as const;
 
@@ -88,10 +106,15 @@ export const useModelEntries = () => {
     const onDisk = (e: Entry) => !!infoById.get(e.id)?.is_downloaded;
     const byFit = (a: Entry, b: Entry) => facts.rankOf(a) - facts.rankOf(b);
     const isManaged = (e: Entry) => infoById.get(e.id)?.source === "Managed";
+    const medicalId = (e: Entry) => e.model?.id ?? e.id;
+    const isMedical = (e: Entry) => MEDICAL_IDS.has(medicalId(e));
     const managed = entries.filter(isManaged);
     const isUrdu = (e: Entry) =>
       infoById.get(e.id)?.supported_languages.includes("ur");
-    const others = entries.filter((e) => !isManaged(e));
+    const medical = entries
+      .filter(isMedical)
+      .sort((a, b) => medicalRank(medicalId(a)) - medicalRank(medicalId(b)));
+    const others = entries.filter((e) => !isManaged(e) && !isMedical(e));
     const yours = others
       .filter(onDisk)
       .sort(
@@ -103,8 +126,10 @@ export const useModelEntries = () => {
     const rest = others.filter((e) => !onDisk(e));
     const curated = rest.filter((e) => e.kind === "curated").sort(byFit);
     return {
-      managed: managed.filter((e) => !isUrdu(e)),
-      managedUrdu: managed.filter(isUrdu),
+      managed: managed.filter((e) => !isUrdu(e) && !isMedical(e)),
+      managedUrdu: managed.filter((e) => isUrdu(e) && !isMedical(e)),
+      medical,
+      medicalManaged: managed.filter(isMedical),
       yours,
       fits: curated.filter((e) => !facts.missing(e.model).length),
       partial: curated.filter((e) => facts.missing(e.model).length > 0),

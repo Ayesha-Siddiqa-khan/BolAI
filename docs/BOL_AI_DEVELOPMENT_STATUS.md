@@ -165,9 +165,9 @@ Apache-2.0 code. The upstream pages have not been re-checked online.
 No model or runtime has been downloaded by this code. Do not describe it as working
 until the owner's fresh-install test passes.
 
-- **Catalogue:** Phonon 2.5 English and Underdog Bark 3.0 Clean are catalogue rows with
-  the usual download, cancel, select and remove controls. The earlier placeholder panel
-  is gone and the original catalogue is unchanged.
+- **Catalogue:** Underdog Bark 3.0 Clean remains available with the usual download,
+  cancel, select and remove controls. Phonon 2.5 English was removed after the
+  evaluations recorded below.
 - **Licence:** shown before each download and acknowledged explicitly; the backend
   refuses a download without a record (`model-licences.json`: revision, licence, time).
   Upstream licence files were re-checked online: Bark is CC BY-NC 4.0.

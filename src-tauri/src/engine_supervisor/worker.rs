@@ -6,10 +6,12 @@
 //! the worker exits the moment the parent goes away, even if hung.
 
 use super::protocol::{
-    read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
+    read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, MedAsrDecoderOptions,
+    Request, Response,
 };
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV};
 use log::{debug, error, warn, LevelFilter, Log, Metadata, Record};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
@@ -112,13 +114,24 @@ pub fn run() -> i32 {
                     Err(e) => Response::Error(e),
                 }
             }
-            Request::Run { options } => match session.as_mut() {
+            Request::Run {
+                options,
+                medasr_decoder,
+            } => match session.as_mut() {
                 Some((session, info)) => {
                     if inject_fault("run", info.on_gpu) {
                         injected_backend_error()
                     } else {
+                        configure_medasr_decoder(medasr_decoder.as_ref());
                         match session.run(&pcm, &options) {
                             Ok(transcript) => Response::Transcript(transcript),
+                            Err(e)
+                                if medasr_decoder.is_some() && e.kind() != ErrorKind::Backend =>
+                            {
+                                Response::Error(format!(
+                                    "Enhanced MedASR failed: {e}. Check lm_6.kenlm in Models."
+                                ))
+                            }
                             Err(e) => run_error(e),
                         }
                     }
@@ -513,5 +526,26 @@ fn take_stdout_for_protocol() -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
         Ok(File::from_raw_handle(handle as _))
+    }
+}
+
+fn configure_medasr_decoder(opts: Option<&MedAsrDecoderOptions>) {
+    match opts.and_then(|o| {
+        o.kenlm_path
+            .as_ref()
+            .and_then(|p| CString::new(p.to_string_lossy().as_bytes()).ok())
+            .map(|c_path| (c_path, o.beam_width as i32, o.alpha, o.beta))
+    }) {
+        Some((c_path, beam_width, alpha, beta)) => unsafe {
+            transcribe_cpp::sys::transcribe_medasr_set_decoder(
+                c_path.as_ptr(),
+                beam_width,
+                alpha,
+                beta,
+            );
+        },
+        None => unsafe {
+            transcribe_cpp::sys::transcribe_medasr_set_decoder(std::ptr::null(), 8, 0.5, 1.0);
+        },
     }
 }

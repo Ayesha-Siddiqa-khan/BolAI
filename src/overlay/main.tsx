@@ -8,6 +8,7 @@ import {
   syncThemeFromSettings,
 } from "@/lib/utils/theme";
 import type { Theme } from "@/bindings";
+import "@/lib/utils/transcriptFont";
 import "@/i18n";
 
 // A separate webview from the settings window, so the overlay has to set

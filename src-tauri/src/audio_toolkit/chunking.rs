@@ -16,7 +16,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 
 use super::constants;
-use super::vad::SpeechScorer;
+use super::vad::{SpeechScorer, VadTuning};
 
 const RATE: usize = constants::WHISPER_SAMPLE_RATE as usize;
 
@@ -39,14 +39,25 @@ const SPEECH_PAD_SAMPLES: usize = 30 * RATE / 1000;
 /// Speech segments, in samples, from per-frame speech probabilities: Silero's
 /// `get_speech_timestamps` without a maximum speech length. `samples` is the
 /// length of the audio the probabilities score.
-fn speech_segments(probs: &[f32], frame_samples: usize, samples: usize) -> Vec<Range<usize>> {
+fn speech_segments(
+    probs: &[f32],
+    frame_samples: usize,
+    samples: usize,
+    tuning: VadTuning,
+) -> Vec<Range<usize>> {
+    let threshold = tuning.threshold.unwrap_or(THRESHOLD);
+    let neg_threshold = (threshold - (THRESHOLD - NEG_THRESHOLD)).max(0.01);
+    let to_samples = |ms| ms as usize * RATE / 1000;
+    let min_speech = tuning.speech_ms.map_or(MIN_SPEECH_SAMPLES, to_samples);
+    let min_silence = tuning.silence_ms.map_or(MIN_SILENCE_SAMPLES, to_samples);
+    let padding = tuning.padding_ms.map_or(SPEECH_PAD_SAMPLES, to_samples);
     let mut segments: Vec<Range<usize>> = Vec::new();
     let mut triggered = false;
     let mut start = 0;
     let mut temp_end: Option<usize> = None;
     for (i, &prob) in probs.iter().enumerate() {
         let at = i * frame_samples;
-        if prob >= THRESHOLD {
+        if prob >= threshold {
             temp_end = None;
             if !triggered {
                 triggered = true;
@@ -54,38 +65,47 @@ fn speech_segments(probs: &[f32], frame_samples: usize, samples: usize) -> Vec<R
             }
             continue;
         }
-        if prob < NEG_THRESHOLD && triggered {
+        if prob < neg_threshold && triggered {
             let end = *temp_end.get_or_insert(at);
-            if at - end < MIN_SILENCE_SAMPLES {
+            if at - end < min_silence {
                 continue;
             }
-            if end - start > MIN_SPEECH_SAMPLES {
+            if end - start > min_speech {
                 segments.push(start..end);
             }
             triggered = false;
             temp_end = None;
         }
     }
-    if triggered && samples.saturating_sub(start) > MIN_SPEECH_SAMPLES {
+    if triggered && samples.saturating_sub(start) > min_speech {
         segments.push(start..samples);
     }
 
     for i in 0..segments.len() {
         if i == 0 {
-            segments[0].start = segments[0].start.saturating_sub(SPEECH_PAD_SAMPLES);
+            segments[0].start = segments[0].start.saturating_sub(padding);
         }
         if i + 1 == segments.len() {
-            segments[i].end = (segments[i].end + SPEECH_PAD_SAMPLES).min(samples);
+            segments[i].end = (segments[i].end + padding).min(samples);
             continue;
         }
         let silence = segments[i + 1].start - segments[i].end;
-        let pad = if silence < 2 * SPEECH_PAD_SAMPLES {
+        let pad = if silence < 2 * padding {
             silence / 2
         } else {
-            SPEECH_PAD_SAMPLES
+            padding
         };
         segments[i].end = (segments[i].end + pad).min(samples);
         segments[i + 1].start = segments[i + 1].start.saturating_sub(pad);
+    }
+    if log::log_enabled!(log::Level::Trace) {
+        for segment in &segments {
+            log::trace!(
+                "VAD speech: {:.3}-{:.3}s",
+                seconds(segment.start),
+                seconds(segment.end)
+            );
+        }
     }
     segments
 }
@@ -177,7 +197,8 @@ pub type MakeScorer = Box<dyn Fn() -> Result<Box<dyn SpeechScorer>> + Send>;
 /// more is cut and the rest is one chunk: chunking only places cuts, so the
 /// audio is still decoded, as it would be without chunking.
 pub struct Chunker {
-    make_scorer: MakeScorer,
+    make_scorer: Option<MakeScorer>,
+    tuning: VadTuning,
     /// Made the first time audio has to be scored, so a clip short enough to
     /// be one chunk never loads a VAD.
     scorer: Option<Box<dyn SpeechScorer>>,
@@ -198,9 +219,15 @@ pub struct Chunker {
 impl Chunker {
     /// `make_scorer` must make a fresh scorer: scores carry on from what it
     /// saw before.
+    #[cfg(test)]
     pub fn new(make_scorer: MakeScorer) -> Self {
+        Self::configured(Some(make_scorer), VadTuning::default())
+    }
+
+    pub fn configured(make_scorer: Option<MakeScorer>, tuning: VadTuning) -> Self {
         Self {
             make_scorer,
+            tuning,
             scorer: None,
             frame_samples: 0,
             uncut: false,
@@ -227,6 +254,13 @@ impl Chunker {
         } else {
             self.pending.extend_from_slice(&pcm);
         }
+        if self.make_scorer.is_none() {
+            let mut chunks = Vec::new();
+            while self.len - self.start >= MAX_CHUNK_SAMPLES + LOOKAHEAD_SAMPLES {
+                chunks.push(self.take_until(self.start + MAX_CHUNK_SAMPLES));
+            }
+            return chunks;
+        }
         if self.uncut || self.len - self.start <= MAX_CHUNK_SAMPLES + LOOKAHEAD_SAMPLES {
             return Vec::new();
         }
@@ -238,7 +272,7 @@ impl Chunker {
                 return Vec::new();
             }
         };
-        let segments = speech_segments(&self.probs, self.frame_samples, scored);
+        let segments = speech_segments(&self.probs, self.frame_samples, scored, self.tuning);
         // A pause still open at the end moves its midpoint as it grows: wait
         // for speech.
         if segments.last().map(|segment| segment.end) != Some(scored) {
@@ -261,10 +295,15 @@ impl Chunker {
     /// more is pushed after.
     pub fn finish(&mut self) -> Vec<Vec<f32>> {
         let mut chunks = Vec::new();
-        if !self.uncut && self.len - self.start > MAX_CHUNK_SAMPLES {
+        if self.make_scorer.is_none() {
+            for cut in plan_cuts(&[], self.len, self.start) {
+                chunks.push(self.take_until(cut));
+            }
+        } else if !self.uncut && self.len - self.start > MAX_CHUNK_SAMPLES {
             match self.score(true) {
                 Ok(_) => {
-                    let segments = speech_segments(&self.probs, self.frame_samples, self.len);
+                    let segments =
+                        speech_segments(&self.probs, self.frame_samples, self.len, self.tuning);
                     let cuts =
                         plan_cuts(&cut_candidates(&segments, self.len), self.len, self.start);
                     for cut in cuts {
@@ -288,7 +327,10 @@ impl Chunker {
             // Nothing is cut before the first score, so a fresh scorer starts
             // at the first sample, as it must.
             debug_assert!(self.start == 0 && self.probs.is_empty());
-            let scorer = (self.make_scorer)()?;
+            let scorer = self
+                .make_scorer
+                .as_ref()
+                .expect("only VAD chunks score audio")()?;
             self.frame_samples = scorer.frame_samples();
             assert!(self.frame_samples > 0, "VAD frame size must be non-zero");
             self.scorer = Some(scorer);
@@ -324,9 +366,11 @@ impl Chunker {
 
     fn take_until(&mut self, cut: usize) -> Vec<f32> {
         debug!(
-            "Long-form chunk: {:.1}-{:.1}s",
+            "Long-form chunk: {:.3}-{:.3}s samples={} vad={} decoder=new batch",
             seconds(self.start),
-            seconds(cut)
+            seconds(cut),
+            cut - self.start,
+            self.make_scorer.is_some()
         );
         let chunk = self.pending.drain(..cut - self.start).collect();
         self.start = cut;
@@ -399,7 +443,12 @@ mod tests {
     /// Cut positions, in tenths of a second.
     fn plan(seconds: f64, pauses: &[(f64, f64)]) -> Vec<f64> {
         let samples = s(seconds);
-        let segments = speech_segments(&probs_with_pauses(seconds, pauses), FRAME, samples);
+        let segments = speech_segments(
+            &probs_with_pauses(seconds, pauses),
+            FRAME,
+            samples,
+            VadTuning::default(),
+        );
         plan_cuts(&cut_candidates(&segments, samples), samples, 0)
             .into_iter()
             .map(|cut| (cut as f64 / RATE as f64 * 10.0).round() / 10.0)
@@ -613,4 +662,44 @@ mod tests {
         assert_eq!(cuts(&chunks), vec![29.5]);
         assert_eq!(chunks.concat(), pcm, "no audio lost");
     }
+}
+#[test]
+fn fixed_windows_preserve_pcm_and_the_final_partial_buffer() {
+    let input: Vec<f32> = (0..(2 * MAX_CHUNK_SAMPLES + 317))
+        .map(|sample| sample as f32)
+        .collect();
+    let mut chunker = Chunker::configured(None, VadTuning::default());
+    let mut output = Vec::new();
+    for block in input.chunks(4011) {
+        output.extend(chunker.push(block));
+    }
+    output.extend(chunker.finish());
+    assert!(output.iter().all(|chunk| chunk.len() <= MAX_CHUNK_SAMPLES));
+    assert_eq!(output.concat(), input);
+}
+
+#[test]
+fn configured_threshold_and_padding_change_speech_boundaries() {
+    let probs = [0.0, 0.6, 0.6, 0.6, 0.0, 0.0];
+    let frame = RATE / 10;
+    let config = VadTuning {
+        threshold: Some(0.55),
+        speech_ms: Some(40),
+        silence_ms: Some(100),
+        padding_ms: Some(20),
+    };
+    assert_eq!(
+        speech_segments(&probs, frame, frame * probs.len(), config),
+        vec![frame - RATE / 50..4 * frame + RATE / 50]
+    );
+    assert!(speech_segments(
+        &probs,
+        frame,
+        frame * probs.len(),
+        VadTuning {
+            threshold: Some(0.7),
+            ..config
+        }
+    )
+    .is_empty());
 }

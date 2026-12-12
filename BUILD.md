@@ -8,6 +8,7 @@ This guide covers how to set up the development environment and build BOL AI fro
 
 - [Rust](https://rustup.rs/) (latest stable)
 - [Bun](https://bun.sh/) package manager
+- Git to clone the repository, or a source ZIP from GitHub
 - [Tauri Prerequisites](https://tauri.app/start/prerequisites/)
 
 ### Platform-Specific Requirements
@@ -21,6 +22,7 @@ This guide covers how to set up the development environment and build BOL AI fro
 
 - Microsoft C++ Build Tools: Visual Studio 2019/2022 with C++ development
   tools, or Visual Studio Build Tools 2019/2022
+- Microsoft Edge WebView2 Runtime, as described in the Tauri prerequisites above
 - [CMake](https://cmake.org/download/) (must be on `PATH`):
 
   ```powershell
@@ -87,19 +89,62 @@ cd BolAI
 bun install
 ```
 
-### 3. Start Dev Server
+### 3. Restore the bundled voice activity model if it is missing
+
+A normal checkout includes `src-tauri/resources/models/silero-vad-v6.2-F32.gguf`. If that file is missing, restore it before running a native build.
 
 ```bash
-bun tauri dev
+mkdir -p src-tauri/resources/models
+curl -fL -o src-tauri/resources/models/silero-vad-v6.2-F32.gguf https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf
 ```
 
-### 4. Build for Production
+In PowerShell, use `New-Item -ItemType Directory -Force src-tauri/resources/models` for the folder and `curl.exe` for the same download. The app downloads speech recognition models separately through **Models** after launch.
+
+### 4. Run in development mode
+
+```bash
+bun run tauri dev
+```
+
+### 5. Build an installer
 
 ```bash
 bun run tauri build
 ```
 
-This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
+Run the build on the target operating system for the commands below. Choose a specific format if you only need one installer.
+
+| Platform                | Example build command                    | Default output folder                       |
+| ----------------------- | ---------------------------------------- | ------------------------------------------- |
+| Windows setup `.exe`    | `bun run tauri build`                    | `src-tauri/target/release/bundle/nsis/`     |
+| macOS `.dmg`            | `bun run tauri build --bundles dmg`      | `src-tauri/target/release/bundle/dmg/`      |
+| Debian or Ubuntu `.deb` | `bun run tauri build --bundles deb`      | `src-tauri/target/release/bundle/deb/`      |
+| RPM-based Linux `.rpm`  | `bun run tauri build --bundles rpm`      | `src-tauri/target/release/bundle/rpm/`      |
+| Linux AppImage          | `bun run tauri build --bundles appimage` | `src-tauri/target/release/bundle/appimage/` |
+
+If `CARGO_TARGET_DIR` is set, look under its `release/bundle/` directory. When you pass `--target`, Cargo adds the target triple before `release/`.
+
+Windows builds package NSIS by default. If only the installer template changed, run `bun run tauri bundle` with the same target directory, architecture, and build features to reuse the existing release binary.
+
+### Build a debug executable for CLI output
+
+```powershell
+bun run tauri build --debug --no-bundle
+& ".\src-tauri\target\debug\bolai.exe" --help
+```
+
+Use the executable in its build folder so it can find its resources and native libraries. For a release binary without an installer, run `bun run tauri build --no-bundle`.
+
+### Run project checks
+
+```bash
+bun run lint
+bun run format:check
+bun run check:translations
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+For frontend-only development, run `bun run dev`. Use `bun run tauri dev` for features that need the desktop backend, including microphone input and model management.
 
 ### Reusing a local Urdu ASR runtime in a Windows debug build
 
@@ -181,10 +226,10 @@ cd src-tauri/target/release/bundle/appimage
 **Workaround:** The binary, deb, and rpm bundles all build fine — only the AppImage step fails. To skip it:
 
 ```bash
-bun run tauri build -- --bundles deb
+bun run tauri build --bundles deb
 ```
 
-Then install using the deb extraction method above.
+Then install the generated `.deb` as described in [Linux installation](#linux-installation).
 
 ### Windows build fails with path-limit errors (`MSB3491` / `FTK1011` / `MSB6003`)
 
@@ -249,14 +294,34 @@ Signing C:\...\bolai.exe with a custom signing command
 failed to bundle project `program not found`
 ```
 
-that's the code-signing step: `tauri.conf.json` configures a custom
-`signCommand` (`trusted-signing-cli`, Azure Trusted Signing) that only exists
-in the release CI environment. Local development doesn't need it:
+Check whether your build configuration supplies a custom `signCommand`.
+If it names a tool available only in your release environment, build locally
+without signing or skip bundling:
 
 ```powershell
-# Development (no bundling/signing at all):
-bun run tauri dev
+# Build a local Windows installer without signing:
+bun run tauri build --bundles nsis --no-sign
 
 # Or compile a release binary without the installer/signing step:
 bun run tauri build --no-bundle
+```
+For a private Windows build that includes the project's `JameelNooriNastaleeq.ttf`, run
+`bun run tauri build --config src-tauri/tauri.local-font.conf.json` from the
+repository root. Development mode also uses the supplied font. Distributable
+builds use an installed copy or the system Urdu fallback. To make a user-supplied
+copy available to a standard build, place `JameelNooriNastaleeq.ttf` in the BOL AI
+application data folder and restart. On Windows that folder is
+`%APPDATA%\com.bolai.desktop` for a standard install and `Data` for a portable one.
+
+## Comparing VAD on a recording
+
+Use the same original 16 kHz mono PCM WAV for both runs. The VAD override
+applies only to the headless process. ON replays the configured microphone VAD
+before batch decoding. OFF sends the original samples and keeps fixed windows
+for models that need chunking. Both commands write the resulting text to stdout.
+Use Debug or Trace logging for sample counts, VAD settings and chunk timings.
+
+```powershell
+bolai --transcribe-file sample.wav --model handy-computer/medasr-gguf/medasr-Q8_0.gguf --medasr-mode standard --vad on --json
+bolai --transcribe-file sample.wav --model handy-computer/medasr-gguf/medasr-Q8_0.gguf --medasr-mode standard --vad off --json
 ```

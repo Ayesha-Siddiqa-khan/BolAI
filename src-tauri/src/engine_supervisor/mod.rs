@@ -27,7 +27,7 @@ mod protocol;
 mod supervisor;
 mod worker;
 
-pub use protocol::{DeviceInfo, DeviceSelector, LoadedInfo};
+pub use protocol::{DeviceInfo, DeviceSelector, LoadedInfo, MedAsrDecoderOptions};
 pub use supervisor::{
     CancelMark, EngineError, EngineSupervisor, Finalized, LoadSpec, StreamHandle, StreamProgress,
     Unloading,

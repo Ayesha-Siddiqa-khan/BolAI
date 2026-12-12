@@ -107,7 +107,16 @@ export const LicenceDialog: React.FC = () => {
               [t("managedModels.licence"), details.licence],
               [t("managedModels.runtimeLicence"), details.runtime_licence],
               [t("managedModels.permittedUse"), details.permitted_use],
+              [t("managedModels.requirements"), details.requirements || "—"],
               [t("managedModels.weights"), size(details.weight_bytes)],
+              ...(details.import_bytes > 0
+                ? ([
+                    [
+                      t("managedModels.importedFiles"),
+                      size(details.import_bytes),
+                    ],
+                  ] as [string, React.ReactNode][])
+                : []),
               [
                 details.runtime_measured
                   ? t("managedModels.runtime")
@@ -145,8 +154,29 @@ const ModelDetails: React.FC<{ id: string }> = ({ id }) => {
   const onDisk = useModelStore(
     (s) => !!s.models.find((m) => m.id === id)?.is_downloaded,
   );
-  const details = useManagedDetails(id, `${downloading}${verifying}${onDisk}`);
+  const [version, setVersion] = useState(0);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const details = useManagedDetails(
+    id,
+    `${downloading}${verifying}${onDisk}${version}`,
+  );
   if (!details) return null;
+
+  /** Files no repository publishes are copied in from a folder the user saved. */
+  const chooseImportFolder = async () => {
+    const folder = await open({ directory: true, multiple: false });
+    if (typeof folder !== "string") return;
+    setImporting(true);
+    setImportError(null);
+    const result = await commands.importManagedModelFiles(id, folder);
+    setImporting(false);
+    if (result.status !== "ok") {
+      setImportError(result.error);
+      return;
+    }
+    setVersion((v) => v + 1);
+  };
 
   const rows: [string, React.ReactNode][] = [
     [
@@ -179,6 +209,17 @@ const ModelDetails: React.FC<{ id: string }> = ({ id }) => {
     [t("managedModels.licence"), details.licence],
     [t("managedModels.runtimeLicence"), details.runtime_licence],
   );
+  if (details.requirements) {
+    rows.push([t("managedModels.requirements"), details.requirements]);
+  }
+  if (details.import_bytes > 0) {
+    rows.push([
+      t("managedModels.importedFiles"),
+      details.missing_imports.length === 0
+        ? `${size(details.import_bytes)} · ${t("managedModels.importDone")}`
+        : size(details.import_bytes),
+    ]);
+  }
 
   return (
     <details className="ms-[40px] mb-[4px] text-xs">
@@ -188,6 +229,40 @@ const ModelDetails: React.FC<{ id: string }> = ({ id }) => {
       <div className="mt-1 space-y-1">
         <Facts rows={rows} />
         <LicenceLink url={details.licence_url} />
+        {details.missing_imports.length > 0 && (
+          <div className="space-y-1">
+            <p className="text-ink-3">{t("managedModels.importNeeded")}</p>
+            <ul className="list-disc ps-4">
+              {details.missing_imports.map((path) => (
+                <li key={path} className="break-all">
+                  {path}
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={importing}
+                onClick={() => void chooseImportFolder()}
+              >
+                {importing
+                  ? t("managedModels.importing")
+                  : t("managedModels.importFiles")}
+              </Button>
+              {details.source_url && (
+                <button
+                  type="button"
+                  onClick={() => openUrl(details.source_url)}
+                  className="cursor-pointer underline underline-offset-[3px]"
+                >
+                  {t("managedModels.importSource")}
+                </button>
+              )}
+            </div>
+            {importError && <p className="text-red-500">{importError}</p>}
+          </div>
+        )}
         {/* A failed or cancelled install leaves files but no trash button. */}
         {!details.installed && !downloading && details.installed_bytes > 0 && (
           <div>
@@ -375,6 +450,15 @@ const COMPONENTS = [
   ["constriction", "MIT OR Apache-2.0 OR BSL-1.0"],
   ["certifi, tqdm", "MPL-2.0 (tqdm also MIT)"],
   ["NVIDIA Parakeet TDT 0.6B v3 (processor, tokenizer)", "CC BY 4.0"],
+  [
+    "Omi Med STT v1, parakeet.cpp, Omi runtime bundle",
+    "CC BY 4.0 weights; MIT code",
+  ],
+  ["llama.cpp (VibeVoice-ASR runtime)", "MIT"],
+  ["Microsoft VibeVoice-ASR", "MIT"],
+  ["Whisper large-v3 and its medical fine-tune", "Apache-2.0"],
+  ["EkaCare Parrotlet encoder and projector", "Apache-2.0"],
+  ["MedGemma 4B (Parrotlet decoder)", "Health AI Developer Foundations Terms"],
 ] as const;
 
 const ModelLicence: React.FC<{ id: string }> = ({ id }) => {

@@ -114,16 +114,17 @@ pub fn decode_audio_file(path: &Path) -> Result<Vec<f32>> {
 
     let resampled = resampled.ok_or_else(|| anyhow!("The file has no audio"))?;
     debug!(
-        "Decoded {:.1}s of audio at {} Hz from {}",
+        "Decoded {:.1}s of audio ({} samples at {} Hz)",
         resampled.input_len as f64 / resampled.rate as f64,
-        resampled.rate,
-        path.display()
+        resampled.input_len,
+        resampled.rate
     );
     resampled.finish()
 }
 
 /// Mono audio at `rate` to 16 kHz.
-pub fn resample_to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
+#[cfg(test)]
+fn resample_to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
     let mut resampled = Resampled::new(rate)?;
     resampled.push(samples.iter().copied())?;
     resampled.finish()
@@ -131,13 +132,14 @@ pub fn resample_to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
 
 /// Mono audio at the file's rate in, 16 kHz out, one resampler step at a
 /// time, so the file's audio is never held whole at its own rate.
-struct Resampled {
+pub(crate) struct Resampled {
     rate: u32,
     /// Input frames taken in so far.
     input_len: usize,
     /// `None` when the file is already at 16 kHz.
     stage: Option<Stage>,
     output: Vec<f32>,
+    drained: usize,
 }
 
 struct Stage {
@@ -151,7 +153,7 @@ struct Stage {
 }
 
 impl Resampled {
-    fn new(rate: u32) -> Result<Self> {
+    pub(crate) fn new(rate: u32) -> Result<Self> {
         let target = WHISPER_SAMPLE_RATE as usize;
         let stage = if rate as usize == target {
             None
@@ -176,6 +178,7 @@ impl Resampled {
             input_len: 0,
             stage,
             output: Vec::new(),
+            drained: 0,
         })
     }
 
@@ -187,7 +190,7 @@ impl Resampled {
         }
     }
 
-    fn push(&mut self, samples: impl Iterator<Item = f32>) -> Result<()> {
+    pub(crate) fn push(&mut self, samples: impl Iterator<Item = f32>) -> Result<()> {
         let Some(stage) = self.stage.as_mut() else {
             let before = self.output.len();
             self.output.extend(samples);
@@ -205,8 +208,16 @@ impl Resampled {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Vec<f32>> {
-        let expected = self.expected_len(self.input_len);
+    /// Hand off ready samples while retaining filter state for the next block.
+    pub(crate) fn take_output(&mut self) -> Vec<f32> {
+        self.drained += self.output.len();
+        std::mem::take(&mut self.output)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Vec<f32>> {
+        let expected = self
+            .expected_len(self.input_len)
+            .saturating_sub(self.drained);
         let Some(mut stage) = self.stage.take() else {
             return Ok(self.output);
         };
@@ -358,4 +369,18 @@ mod tests {
         std::fs::write(&path, "not audio at all").unwrap();
         assert!(decode_audio_file(&path).is_err());
     }
+}
+#[test]
+fn draining_streaming_output_preserves_continuity_and_last_sample_count() {
+    let audio: Vec<_> = (0..48_013).map(|i| (i as f32 * 0.031).sin()).collect();
+    let expected = resample_to_16k(&audio, 48_000).unwrap();
+    let mut streamed = Resampled::new(48_000).unwrap();
+    let mut output = Vec::new();
+    for block in audio.chunks(373) {
+        streamed.push(block.iter().copied()).unwrap();
+        output.extend(streamed.take_output());
+    }
+    output.extend(streamed.finish().unwrap());
+    assert_eq!(output.len(), 16_005);
+    assert_eq!(output, expected);
 }

@@ -6,6 +6,7 @@ import {
   spaceDoesNotClick,
 } from "@/lib/utils/keyboard";
 import { prefersReducedMotion } from "@/lib/utils/motion";
+import { getTextDirection } from "@/lib/utils/rtl";
 import { Button } from "../../ui/Button";
 import { TextLink } from "../../ui/TextLink";
 import { CapturedKeys, captureHintKey, Keycaps } from "../../shared/Keycaps";
@@ -599,7 +600,13 @@ export const TryIt: React.FC<TryItProps> = ({
               <p className="try-note-title">{t("onboarding.demo.noteTitle")}</p>
               <textarea
                 ref={e.field}
-                className="try-note-page"
+                className="try-note-page transcript-font"
+                dir="auto"
+                onInput={({ currentTarget }) => {
+                  currentTarget.dir = currentTarget.value
+                    ? getTextDirection(currentTarget.value)
+                    : "auto";
+                }}
                 placeholder={t("onboarding.try.placeholder")}
                 aria-label={t("onboarding.try.noteLabel")}
                 spellCheck={false}

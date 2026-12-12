@@ -1,9 +1,12 @@
 use crate::actions::ACTION_MAP;
 use crate::managers::audio::AudioRecordingManager;
-use crate::settings::ShortcutActivation;
+use crate::managers::transcription::TranscriptionManager;
+use crate::settings::{get_settings, ShortcutActivation};
+use crate::{overlay, shortcut};
 use log::{debug, error, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -209,6 +212,14 @@ enum Command {
     Input(InputEvent),
     Cancel { recording_was_active: bool },
     ProcessingFinished,
+    ModelPrepared(Arc<AtomicBool>, anyhow::Result<()>),
+}
+
+struct Preparation {
+    token: Arc<AtomicBool>,
+    binding_id: String,
+    hotkey_string: String,
+    result: Option<anyhow::Result<()>>,
 }
 
 /// Decide whether a key-up should be deferred (so auto-repeat can cancel it)
@@ -259,6 +270,7 @@ struct CoordinatorState {
     last_press: Option<Instant>,
     pending_release: Option<PendingRelease>,
     pending_press: Option<PendingPress>,
+    preparation: Option<Preparation>,
 }
 
 impl CoordinatorState {
@@ -269,6 +281,7 @@ impl CoordinatorState {
             last_press: None,
             pending_release: None,
             pending_press: None,
+            preparation: None,
         }
     }
 
@@ -286,7 +299,36 @@ impl CoordinatorState {
 
     /// A recording is running and outlives its key (a tap, or toggle mode).
     fn is_recording_locked(&self) -> bool {
-        matches!(self.stage, Stage::Recording(_)) && self.hold.as_ref().is_some_and(|h| h.locked)
+        self.preparation.is_none()
+            && matches!(self.stage, Stage::Recording(_))
+            && self.hold.as_ref().is_some_and(|h| h.locked)
+    }
+
+    fn on_model_prepared(&mut self, token: &Arc<AtomicBool>, result: anyhow::Result<()>) {
+        if let Some(pending) = self
+            .preparation
+            .as_mut()
+            .filter(|p| Arc::ptr_eq(&p.token, token))
+        {
+            pending.result = Some(result);
+        }
+    }
+
+    fn cancel_preparation(&mut self) -> bool {
+        if let Some(pending) = self.preparation.take() {
+            pending.token.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    fn take_ready_preparation(&mut self) -> Option<Preparation> {
+        // A key-up in its repeat grace period can still end a held session.
+        if self.pending_release.is_none() && self.preparation.as_ref()?.result.is_some() {
+            self.preparation.take()
+        } else {
+            None
+        }
     }
 
     fn on_input(&mut self, input: InputEvent, now: Instant) -> Option<Effect> {
@@ -597,6 +639,7 @@ impl TranscriptionCoordinator {
                                 if let Some(effect) = state.on_grace_expired() {
                                     run_effect(&app, &mut state, effect);
                                 }
+                                complete_preparation(&app, &mut state);
                                 crate::continuous::set_locked(state.is_recording_locked());
                                 if !was_locked && state.is_recording_locked() {
                                     emit_recording_phase(&app, RecordingPhase::Locked);
@@ -628,8 +671,10 @@ impl TranscriptionCoordinator {
                             recording_was_active,
                         } => {
                             // A cancel while transcribing ends the take too.
-                            let busy =
-                                recording_was_active || matches!(state.stage, Stage::Processing);
+                            let preparing = state.cancel_preparation();
+                            let busy = recording_was_active
+                                || preparing
+                                || matches!(state.stage, Stage::Processing);
                             state.on_cancel(recording_was_active);
                             if busy {
                                 emit_recording_phase(&app, RecordingPhase::Cancelled);
@@ -640,7 +685,11 @@ impl TranscriptionCoordinator {
                                 run_effect(&app, &mut state, effect);
                             }
                         }
+                        Command::ModelPrepared(token, result) => {
+                            state.on_model_prepared(&token, result);
+                        }
                     }
+                    complete_preparation(&app, &mut state);
                     crate::continuous::set_locked(state.is_recording_locked());
                     if !was_locked && state.is_recording_locked() {
                         emit_recording_phase(&app, RecordingPhase::Locked);
@@ -740,19 +789,74 @@ fn run_effect(app: &AppHandle, state: &mut CoordinatorState, effect: Effect) {
             binding_id,
             hotkey_string,
         } => {
-            let started = start(app, &binding_id, &hotkey_string);
-            state.on_start_result(&binding_id, started);
-            if started {
-                emit_recording_phase(app, RecordingPhase::Started);
-            }
+            overlay::show_preparing_overlay(app);
+            shortcut::register_cancel_shortcut(app);
+            let token = Arc::new(AtomicBool::new(false));
+            state.preparation = Some(Preparation {
+                token: token.clone(),
+                binding_id,
+                hotkey_string,
+                result: None,
+            });
+            let model = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
+            let audio = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
+            let tx = app.state::<TranscriptionCoordinator>().tx.clone();
+            thread::spawn(move || {
+                if let Err(error) = audio.preload_vad() {
+                    debug!("VAD pre-load failed: {error}");
+                }
+            });
+            thread::spawn(move || {
+                let result = model.prepare_for_recording(&token).map(|_| ());
+                let _ = tx.send(Command::ModelPrepared(token, result));
+            });
         }
         Effect::Stop {
             binding_id,
             hotkey_string,
         } => {
+            if state.cancel_preparation() {
+                state.on_processing_finished();
+                overlay::hide_recording_overlay(app);
+                shortcut::unregister_cancel_shortcut(app);
+                emit_recording_phase(app, RecordingPhase::Cancelled);
+                return;
+            }
             stop(app, &binding_id, &hotkey_string);
             emit_recording_phase(app, RecordingPhase::Stopped);
         }
+    }
+}
+
+fn complete_preparation(app: &AppHandle, state: &mut CoordinatorState) {
+    let Some(Preparation {
+        binding_id,
+        hotkey_string,
+        result: Some(result),
+        ..
+    }) = state.take_ready_preparation()
+    else {
+        return;
+    };
+    let started = match result {
+        Ok(()) => start(app, &binding_id, &hotkey_string),
+        Err(error) => {
+            overlay::hide_recording_overlay(app);
+            let manager = app.state::<Arc<TranscriptionManager>>();
+            let selected = get_settings(app).selected_model;
+            if selected.is_empty() && !crate::registry::external::is_active(app) {
+                manager.raise_no_model_selected();
+            } else {
+                manager.raise_model_load_failed(&selected, &error);
+            }
+            false
+        }
+    };
+    state.on_start_result(&binding_id, started);
+    if started {
+        emit_recording_phase(app, RecordingPhase::Started);
+    } else {
+        shortcut::unregister_cancel_shortcut(app);
     }
 }
 
@@ -1278,6 +1382,40 @@ mod tests {
 
         state.on_start_result(BINDING, false);
         assert_eq!(state.stage, Stage::Idle);
+    }
+
+    #[test]
+    fn finishing_model_preparation_cannot_start_capture_after_key_release() {
+        let mut state = CoordinatorState::new();
+        let now = Instant::now();
+        let Some(Effect::Start {
+            binding_id,
+            hotkey_string,
+        }) = state.on_input(ptt_input(true), now)
+        else {
+            panic!("expected a preparation request");
+        };
+        let token = Arc::new(AtomicBool::new(false));
+        state.preparation = Some(Preparation {
+            token: token.clone(),
+            binding_id,
+            hotkey_string,
+            result: None,
+        });
+
+        assert!(state.take_ready_preparation().is_none());
+        assert!(state.on_input(ptt_input(false), now + ms(100)).is_none());
+        state.on_model_prepared(&token, Ok(()));
+        assert!(state.take_ready_preparation().is_none());
+
+        assert!(matches!(
+            state.on_grace_expired(),
+            Some(Effect::Stop { .. })
+        ));
+        assert!(state.cancel_preparation());
+        assert!(token.load(Ordering::Acquire));
+        state.on_model_prepared(&token, Ok(()));
+        assert!(state.take_ready_preparation().is_none());
     }
 
     // ---------------------------------------------------------------------

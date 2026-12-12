@@ -159,6 +159,35 @@ fn vad_keeps_speech_frames_only() {
 }
 
 #[test]
+fn voiced_stop_tail_reaches_both_batch_and_live_without_padding() {
+    let detector = crate::audio_toolkit::vad::SmoothedVad::new(
+        Box::new(ScriptedVad {
+            frame_samples: FRAME,
+            ..Default::default()
+        }),
+        3,
+        2,
+        2,
+    );
+    let live = Arc::new(Mutex::new(Vec::new()));
+    let emitted = Arc::clone(&live);
+    let (ready, _) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(detector), 2, 2),
+        VadPolicy::Offline,
+        Arc::new(|_| {}),
+        Arc::new(move |audio| emitted.lock().unwrap().extend_from_slice(audio)),
+        ready,
+    );
+    sink.process_chunk(chunk(&[0.0; FRAME], FRAME));
+    sink.process_chunk(chunk(&[0.25, 0.25, 0.0, 0.0], 2));
+    assert!(live.lock().unwrap().is_empty());
+    let captured = sink.finish();
+    assert_eq!(captured.samples, [0.0, 0.0, 0.0, 0.0, 0.25, 0.25]);
+    assert_eq!(*live.lock().unwrap(), captured.samples);
+}
+
+#[test]
 fn each_recording_resets_the_detector_with_its_policys_hangover() {
     let offline = harness(VadPolicy::Offline);
     assert_eq!(*offline.hangover.lock().unwrap(), Some(10));

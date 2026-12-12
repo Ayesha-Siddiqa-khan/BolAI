@@ -53,20 +53,22 @@ impl SmoothedVad {
 
 impl VoiceActivityDetector for SmoothedVad {
     fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> Result<VadFrame<'a>> {
-        // 1. Buffer every incoming frame for possible pre-roll
+        // The caller forwards a frame on detector failure. Keep it out of the
+        // pre-roll so a later successful onset cannot emit it a second time.
+        let is_voice = match self.inner_vad.is_voice(frame) {
+            Ok(value) => value,
+            Err(error) => {
+                self.reset();
+                return Err(error);
+            }
+        };
         self.frame_buffer.push_back(BufferedFrame {
             samples: frame.to_vec(),
             emitted: false,
-            voiced: false,
+            voiced: is_voice,
         });
         while self.frame_buffer.len() > self.prefill_frames + 1 {
             self.frame_buffer.pop_front();
-        }
-
-        // 2. Delegate to the wrapped boolean VAD
-        let is_voice = self.inner_vad.is_voice(frame)?;
-        if let Some(last) = self.frame_buffer.back_mut() {
-            last.voiced = is_voice;
         }
 
         match (self.in_speech, is_voice) {
@@ -125,6 +127,19 @@ impl VoiceActivityDetector for SmoothedVad {
 
     fn set_hangover_frames(&mut self, frames: usize) {
         self.hangover_frames = frames;
+    }
+
+    fn flush_tail(&mut self) -> Option<&[f32]> {
+        let pending = self.frame_buffer.iter().filter(|frame| !frame.emitted);
+        if !pending.clone().any(|frame| frame.voiced) {
+            return None;
+        }
+        self.temp_out.clear();
+        for frame in self.frame_buffer.iter_mut().filter(|frame| !frame.emitted) {
+            self.temp_out.extend_from_slice(&frame.samples);
+            frame.emitted = true;
+        }
+        Some(&self.temp_out)
     }
 
     /// Trailing run of withheld frames plus smoothing state. Interior
@@ -216,6 +231,11 @@ mod tests {
         assert_eq!(report.withheld_voiced_frames, 1);
         assert_eq!(report.onset_counter, 1);
         assert!(!report.in_speech);
+        assert_eq!(
+            vad.flush_tail(),
+            Some([frame(0.1), frame(0.9)].concat().as_slice())
+        );
+        assert!(vad.flush_tail().is_none(), "tail must only be emitted once");
     }
 
     #[test]

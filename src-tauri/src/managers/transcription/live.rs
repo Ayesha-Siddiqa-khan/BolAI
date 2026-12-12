@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use log::{debug, error, info};
 use transcribe_cpp::StreamOptions;
 
-use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
+use super::chunked::{transcription_chunker, ChunkSetup, ChunkedDecode, PendingSetup};
 use super::policy::LiveDecode;
 use super::{
     emit_stream_text, join_chunks, lock_perf, PreviewScript, RunOutcome, RunSetup,
@@ -54,13 +54,13 @@ impl<'a> LiveSession<'a> {
             LiveDecode::Stream => {
                 // A stream's language is fixed before any audio, so it can't
                 // be detected; a detect plan falls back.
-                let setup = tm.setup_for(info, &settings, &plan, &[]);
+                let setup = tm.setup_for(info, &settings, &plan, &[]).ok()?;
                 let stream = StreamSession::begin(tm, info, &settings, &setup, model_id)?;
                 LiveDecoder::Stream(stream, Box::new(setup))
             }
             LiveDecode::Chunked => {
                 info!("Live long-form chunking started (model '{}')", model_id);
-                let backend = settings.vad_backend;
+                let chunker = transcription_chunker(&tm.app_handle, &settings);
                 LiveDecoder::Chunked(Box::new(ChunkedDecode::new(
                     tm,
                     tm.engine.cancel_mark(),
@@ -70,7 +70,7 @@ impl<'a> LiveSession<'a> {
                         settings,
                     })),
                     model_id,
-                    backend,
+                    chunker,
                 )))
             }
         };
@@ -203,7 +203,7 @@ impl<'a> StreamSession<'a> {
 
         tm.stream_active.store(true, Ordering::Release);
         info!(
-            "Live streaming transcription started (model '{}', backend '{}')",
+            "Live streaming transcription started with fresh decoder state (model '{}', backend '{}')",
             model_id, info.backend
         );
         Some(Self {

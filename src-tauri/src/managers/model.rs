@@ -1319,7 +1319,7 @@ impl ModelManager {
 
     /// The models BOL AI installs itself, offered like any catalogue entry.
     fn seed_managed_models(models: &mut HashMap<String, ModelInfo>) {
-        for spec in crate::managed::models() {
+        for spec in crate::managed::asr_models() {
             models.insert(
                 spec.id.to_string(),
                 ModelInfo {
@@ -1328,7 +1328,7 @@ impl ModelManager {
                     description: spec.description.to_string(),
                     filename: spec.id.to_string(),
                     source: ModelSource::Managed,
-                    size_mb: spec.weight_bytes() / 1_000_000,
+                    size_mb: spec.footprint_bytes() / 1_000_000,
                     is_downloaded: false,
                     is_downloading: false,
                     partial_size: 0,
@@ -1336,7 +1336,11 @@ impl ModelManager {
                     speed_score: 0.0,
                     supports_translation: false,
                     is_recommended: false,
-                    supported_languages: vec![spec.language.to_string()],
+                    supported_languages: spec
+                        .languages
+                        .iter()
+                        .map(|language| language.to_string())
+                        .collect(),
                     supports_language_selection: false,
                     is_custom: false,
                     supports_streaming: false,
@@ -2307,8 +2311,14 @@ impl ModelManager {
             models.get(model_id).cloned()
         };
 
-        let model_info =
-            model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+        let Some(model_info) = model_info else {
+            // Translation models are installed on demand from their own panel
+            // and are deliberately kept out of the speech-model list.
+            if crate::managed::model(model_id).is_some() {
+                return self.download_managed(model_id).await;
+            }
+            return Err(anyhow::anyhow!("Model not found: {}", model_id));
+        };
 
         if matches!(model_info.source, ModelSource::Managed) {
             return self.download_managed(model_id).await;
@@ -2420,8 +2430,22 @@ impl ModelManager {
             models.get(model_id).cloned()
         };
 
-        let model_info =
-            model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+        let Some(model_info) = model_info else {
+            // A managed model kept out of the speech-model list, such as a
+            // translation model: remove its folder and, with the last one, the
+            // shared runtime.
+            if crate::managed::model(model_id).is_none() {
+                return Err(anyhow::anyhow!("Model not found: {}", model_id));
+            }
+            let _turn = managed_install::INSTALLING.try_lock().map_err(|_| {
+                anyhow::anyhow!("Wait for the current installation to finish or cancel it")
+            })?;
+            crate::registry::external::release_worker();
+            let base = crate::managed::base_dir(&self.app_handle).map_err(anyhow::Error::msg)?;
+            crate::managed::remove(&base, model_id)?;
+            let _ = self.app_handle.emit("model-deleted", model_id);
+            return Ok(());
+        };
 
         debug!("ModelManager: Found model info: {:?}", model_info);
 

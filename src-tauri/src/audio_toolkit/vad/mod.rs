@@ -7,6 +7,31 @@ pub const VAD_OFFLINE_HANGOVER_MS: u64 = 450;
 pub const VAD_STREAMING_HANGOVER_MS: u64 = 1650;
 pub const VAD_ONSET_MS: u64 = 60;
 
+/// Unset values preserve the capture and long-form defaults of each path.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, specta::Type,
+)]
+#[serde(default)]
+pub struct VadTuning {
+    pub threshold: Option<f32>,
+    pub speech_ms: Option<u32>,
+    pub silence_ms: Option<u32>,
+    pub padding_ms: Option<u32>,
+}
+
+impl VadTuning {
+    pub fn validate(self) -> Result<Self> {
+        anyhow::ensure!(
+            self.threshold.is_none_or(|n| (0.0..=1.0).contains(&n))
+                && self.speech_ms.is_none_or(|n| (1..=2000).contains(&n))
+                && self.silence_ms.is_none_or(|n| (1..=5000).contains(&n))
+                && self.padding_ms.is_none_or(|n| n <= 2000),
+            "VAD setting is out of range"
+        );
+        Ok(self)
+    }
+}
+
 /// Convert a VAD timing duration to whole detector frames, rounding up so an
 /// alternate backend never shortens Handy's onset, pre-roll, or hangover tail.
 pub const fn frames_for_duration_ms(duration_ms: u64, frame_samples: usize) -> usize {
@@ -49,6 +74,11 @@ pub trait VoiceActivityDetector: Send + Sync {
     /// Purely observational — implementations must not change what they emit.
     /// Detectors without smoothing state return None.
     fn tail_report(&self) -> Option<VadTailReport> {
+        None
+    }
+
+    /// Recover an onset that was still being confirmed when the user stopped.
+    fn flush_tail(&mut self) -> Option<&[f32]> {
         None
     }
 

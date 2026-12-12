@@ -414,11 +414,19 @@ pub async fn start_computer_audio(
     app: AppHandle,
     type_into_apps: bool,
     file: Option<String>,
+    lock_typing_target: Option<bool>,
 ) -> Result<(), String> {
     let file = file.map(text_file).transpose()?;
-    tokio::task::spawn_blocking(move || crate::computer_audio::start(app, type_into_apps, file))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        crate::computer_audio::start(
+            app,
+            type_into_apps,
+            file,
+            lock_typing_target.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -429,8 +437,8 @@ pub fn stop_computer_audio() {
 
 #[tauri::command]
 #[specta::specta]
-pub fn is_computer_audio_running() -> bool {
-    crate::computer_audio::is_running()
+pub fn is_computer_audio_running() -> crate::computer_audio::ComputerAudioStatus {
+    crate::computer_audio::status()
 }
 
 /// Transcribe an audio or video file; the text arrives as `computer-audio`

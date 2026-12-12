@@ -32,6 +32,7 @@ import {
   type ActiveJobStatus,
 } from "@/stores/transcriptionJobsStore";
 import { formatDateTime } from "@/utils/dateFormat";
+import { getTextDirection } from "@/lib/utils/rtl";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
@@ -628,11 +629,16 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       <div className="flex flex-col items-start gap-1 pb-2">
         <p
           ref={textRef}
+          dir={
+            hasTranscription && !retrying
+              ? getTextDirection(entry.transcription_text)
+              : undefined
+          }
           className={`italic text-sm w-full ${
             retrying
               ? ""
               : hasTranscription
-                ? "text-text select-text cursor-text whitespace-pre-wrap break-words"
+                ? "transcript-font text-text select-text cursor-text whitespace-pre-wrap break-words"
                 : "text-ink-3"
           }`}
           style={

@@ -80,6 +80,24 @@ pub fn accept_model_licence(app_handle: AppHandle, model_id: String) -> Result<(
     crate::managed::accept_licence(&app_handle, &model_id)
 }
 
+/// Copy the files a model cannot download from a folder the user chose. Each
+/// file is checked against its pinned size and SHA-256 before it is used.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_managed_model_files(
+    app_handle: AppHandle,
+    model_id: String,
+    folder: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let spec = crate::managed::model(&model_id).ok_or("Unknown model")?;
+        let base = crate::managed::base_dir(&app_handle)?;
+        crate::managed::import_local_files(spec, &base, std::path::Path::new(&folder))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Where managed models and runtimes are kept; `None` restores the default.
 /// Existing files are not moved.
 #[tauri::command]
@@ -175,6 +193,12 @@ pub async fn delete_model(
         write_settings(&app_handle, settings);
     }
 
+    // A translation model runs in its own worker; stop it so Windows can
+    // delete the files it holds open.
+    if crate::managed::model(&model_id).is_some_and(|spec| spec.is_translation()) {
+        crate::translation::release();
+    }
+
     model_manager.delete_model(&model_id).map_err(|e| {
         // The UI only shows a generic failure message, so the cause has to be logged.
         error!("Model delete failed for {}: {}", model_id, e);
@@ -204,6 +228,10 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
     let model_info = model_manager
         .get_model_info(model_id)
         .ok_or_else(|| format!("Model not found: {}", model_id))?;
+
+    if crate::managed::model(model_id).is_some_and(|spec| spec.is_translation()) {
+        return Err("That model translates Computer Audio output; it cannot transcribe".into());
+    }
 
     if !model_info.is_downloaded {
         return Err(format!("Model not downloaded: {}", model_id));
@@ -330,4 +358,65 @@ pub async fn cancel_download(
     model_manager
         .cancel_download(&model_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_medasr_lm_status(
+    app_handle: AppHandle,
+) -> Result<crate::medasr_lm::MedAsrLmStatus, String> {
+    Ok(crate::medasr_lm::status(&app_handle))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn accept_medasr_lm_licence(app_handle: AppHandle) -> Result<(), String> {
+    crate::medasr_lm::accept_licence(&app_handle)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn import_medasr_lm(
+    app_handle: AppHandle,
+    path: String,
+) -> Result<crate::medasr_lm::MedAsrLmStatus, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::medasr_lm::import_kenlm_file(&app_handle, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_medasr_lm(
+    app_handle: AppHandle,
+    hf_token: Option<String>,
+) -> Result<crate::medasr_lm::MedAsrLmStatus, String> {
+    crate::medasr_lm::download_kenlm_file(&app_handle, hf_token).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_medasr_lm(
+    app_handle: AppHandle,
+) -> Result<crate::medasr_lm::MedAsrLmStatus, String> {
+    crate::medasr_lm::remove_kenlm_file(&app_handle)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_medasr_decoding_mode_setting(
+    app_handle: AppHandle,
+    mode: crate::settings::MedAsrDecodingMode,
+) -> Result<(), String> {
+    if mode == crate::settings::MedAsrDecodingMode::Enhanced
+        && crate::medasr_lm::resolve_kenlm_path(&app_handle).is_none()
+    {
+        return Err("Import a verified lm_6.kenlm before selecting Enhanced MedASR.".into());
+    }
+    let mut s = crate::settings::get_settings(&app_handle);
+    s.medasr_decoding_mode = mode;
+    crate::settings::write_settings(&app_handle, s);
+    Ok(())
 }
