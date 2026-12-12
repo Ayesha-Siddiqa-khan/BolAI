@@ -10,6 +10,7 @@ This repository has one canonical, project-local agent policy. Read it before ma
 - Rules and autonomy model: [`.agent-policy/rules.md`](.agent-policy/rules.md)
 - Security, protected paths, hooks: [`.agent-policy/security.md`](.agent-policy/security.md)
 - Layout and where new code goes: [`.agent-policy/architecture.md`](.agent-policy/architecture.md)
+- Mandatory standards for all AI models: [Model integrations](.agent-policy/architecture.md#model-integrations)
 - Skills: [`.agent-policy/skills.md`](.agent-policy/skills.md)
 - Graphify: [`.agent-policy/graphify.md`](.agent-policy/graphify.md)
 - Verification record: [`.agent-policy/verification.md`](.agent-policy/verification.md)
@@ -105,6 +106,16 @@ BOL AI is a cross-platform desktop speech-to-text application built with Tauri 2
 - `stores/noticeStore.ts` - The one place notices are handled: what's active and what's on screen
 - `components/notices/NoticePanel.tsx` - The one place notices are drawn, as a toast or the full list
 - `lib/types.ts` - Shared TypeScript type definitions
+
+### Text Translation page
+
+A sidebar page (`textTranslation` in `components/Sidebar.tsx`) that translates typed or pasted text between English and Urdu. No audio or ASR is involved.
+
+- **Frontend:** `src/features/text-translation/TextTranslation.tsx`. A persisted Zustand store keeps the direction and auto-translate choice; the text itself survives page changes but not restarts. Urdu boxes use `.transcript-font` (Jameel Noori Nastaleeq stack from `lib/utils/transcriptFont.ts`) with explicit `dir="rtl"`. Results are matched to a request id, so a stale reply never overwrites a newer one. A failure clears the output and shows the error; the source text is never returned as a translation. Paste/copy use `@tauri-apps/plugin-clipboard-manager` (permissions in `capabilities/default.json`); saving reuses `save_text_file`.
+- **Backend:** `commands/translation.rs` (`translate_text`, `cancel_text_translation`) calls `translation::translate_text`. It reuses the same long-lived IndicTrans2 worker (`SESSION`) as Computer Audio, so a loaded model is reused. The model is chosen by direction (`indictrans2-en-ur-int8` / `indictrans2-ur-en-int8`); it must be installed (Computer Audio page) or an explicit error is returned.
+- **Long text:** paragraphs (lines) are kept; each is split into sentences (`. ! ? ؟ ۔ … ।`) and sentences are packed into chunks of at most `CHUNK_CHARS` (280). The worker silently truncates input beyond 256 tokens, so never send it unchunked text. A newer request id stops an older one between chunks. The English output's space before punctuation is tidied (`tidy_english`).
+- **Guards:** text mostly in the wrong script for the direction is refused (`check_direction`); a chunk whose result is unchanged or lacks target-script letters is an error.
+- Computer Audio and dictation keep using `translation::translate` (128 new tokens); do not change its behaviour for the page's sake.
 
 ### Key Architecture Patterns
 

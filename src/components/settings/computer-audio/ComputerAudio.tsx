@@ -14,12 +14,15 @@ import { Button } from "@/components/ui/Button";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
 import { getTextDirection } from "@/lib/utils/rtl";
+import i18n from "@/i18n";
+import { installLocalUrduFont } from "@/lib/utils/transcriptFont";
 import { TranslationModels } from "./TranslationModels";
 
 interface Update {
   text: string | null;
   translation: string | null;
   error: string | null;
+  no_playback?: boolean;
   pending: number;
   done: boolean;
   recording: boolean;
@@ -120,7 +123,10 @@ const subscribe = () => {
         ? `${s.text}${s.text && !s.text.endsWith("\n") ? " " : ""}${payload.text}`
         : s.text,
       pending: payload.pending,
-      error: payload.error ?? s.error,
+      error:
+        payload.error ??
+        s.error ??
+        (payload.no_playback ? i18n.t("computerAudio.noPlayback") : null),
     }));
     if (payload.done || payload.recording) void syncStatus();
   }).then(syncStatus);
@@ -156,8 +162,16 @@ const stop = async () => {
 const transcribeFile = async () => {
   const picked = await open({ multiple: false, directory: false });
   if (typeof picked !== "string") return;
-  set({ error: null, readingFile: true, pending: 0 });
-  const result = await commands.transcribeMediaFile(picked);
+  const { typeIntoApps, file, lockTypingTarget } = useComputerAudio.getState();
+  const lockTarget =
+    platform() === "windows" && typeIntoApps && lockTypingTarget;
+  set({ error: null, readingFile: true, pending: 0, typingTargetStatus: null });
+  const result = await commands.transcribeMediaFile(
+    picked,
+    typeIntoApps,
+    file,
+    lockTarget,
+  );
   set((s) => ({
     readingFile: false,
     pending: 0,
@@ -199,9 +213,11 @@ function LoadingTime({
 /** Transcribe a video, call or file into one text box. */
 export const ComputerAudio: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { getSetting, updateSetting } = useSettings();
+  const { getSetting, updateSetting, isUpdating } = useSettings();
   const s = useComputerAudio();
   const box = useRef<HTMLTextAreaElement>(null);
+  const fontInput = useRef<HTMLInputElement>(null);
+  const [fontStatus, setFontStatus] = useState<"loading" | "ready" | "error">();
   const capturing = s.status !== "idle";
   const busy = capturing || s.readingFile;
   const outputMode = getSetting("computer_audio_output_mode") ?? "original";
@@ -245,7 +261,7 @@ export const ComputerAudio: React.FC = () => {
         <select
           id="computer-audio-output"
           value={outputMode}
-          disabled={capturing}
+          disabled={busy || isUpdating("computer_audio_output_mode")}
           onChange={(e) =>
             void updateSetting(
               "computer_audio_output_mode",
@@ -268,7 +284,7 @@ export const ComputerAudio: React.FC = () => {
           </option>
         </select>
       </div>
-      {outputMode !== "original" && <TranslationModels />}
+      <TranslationModels selectionLocked={busy} />
 
       {model && (
         <p className="text-sm">
@@ -359,7 +375,7 @@ export const ComputerAudio: React.FC = () => {
               />
               <span>{t("computerAudio.lockTypingTarget")}</span>
             </label>
-            {capturing && s.typingTargetStatus && (
+            {busy && s.typingTargetStatus && (
               <p role="status" className="text-ink-3">
                 {t(`computerAudio.typingTarget.${s.typingTargetStatus}`)}
               </p>
@@ -402,7 +418,11 @@ export const ComputerAudio: React.FC = () => {
               ? t("computerAudio.finishing", { count: s.pending })
               : null}
       </p>
-      {s.error && <p className="text-sm text-red-500">{s.error}</p>}
+      {s.error && (
+        <p className="text-sm text-red-500" role="alert">
+          {s.error}
+        </p>
+      )}
 
       <textarea
         ref={box}
@@ -416,6 +436,32 @@ export const ComputerAudio: React.FC = () => {
       />
 
       <div className="flex flex-wrap gap-2">
+        <input
+          ref={fontInput}
+          type="file"
+          accept=".ttf"
+          hidden
+          onChange={async ({ currentTarget }) => {
+            const file = currentTarget.files?.[0];
+            currentTarget.value = "";
+            if (!file) return;
+            setFontStatus("loading");
+            try {
+              await installLocalUrduFont(file);
+              setFontStatus("ready");
+            } catch {
+              setFontStatus("error");
+            }
+          }}
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={fontStatus === "loading"}
+          onClick={() => fontInput.current?.click()}
+        >
+          {t("computerAudio.chooseUrduFont")}
+        </Button>
         <Button
           variant="secondary"
           size="sm"
@@ -441,6 +487,11 @@ export const ComputerAudio: React.FC = () => {
           {t("computerAudio.clear")}
         </Button>
       </div>
+      {fontStatus && (
+        <p className="text-sm text-ink-3" role="status">
+          {t(`computerAudio.urduFontStatus.${fontStatus}`)}
+        </p>
+      )}
     </div>
   );
 };

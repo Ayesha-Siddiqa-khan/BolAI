@@ -44,6 +44,7 @@ struct Update {
     /// Its translation, when the chosen output mode asks for one.
     translation: Option<String>,
     error: Option<String>,
+    no_playback: bool,
     /// Phrases (or file pieces) still waiting for the model.
     pending: usize,
     /// Nothing more will arrive.
@@ -68,8 +69,10 @@ enum TypingTargetStatus {
 
 #[derive(Default)]
 struct CaptureSession {
+    media_file: bool,
     stopped: AtomicBool,
     recording: AtomicBool,
+    received_playback: AtomicBool,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -201,31 +204,41 @@ fn transcribe(app: &AppHandle, samples: Vec<f32>) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Translate a phrase for the chosen output mode. A failure is reported once
-/// with the phrase and leaves the original text in place.
-fn translated(
-    app: &AppHandle,
-    text: &str,
-    mode: ComputerAudioOutputMode,
-) -> (Option<String>, Option<String>) {
-    let Some(target) = translation::target_for(mode, text) else {
-        return (None, None);
-    };
-    match translation::translate(app, text, target) {
-        Ok(translated) => (Some(translated), None),
-        Err(error) => (None, Some(error)),
+/// Live capture and media files publish the same output and errors.
+fn phrase_update(app: &AppHandle, text: String, mode: ComputerAudioOutputMode) -> Update {
+    if text.is_empty() {
+        return Update::default();
     }
+    let result = translation::target_for(mode, &text)
+        .map(|target| translation::translate(app, &text, target))
+        .transpose();
+    output_update(text, mode, result)
 }
 
-/// What this phrase writes out: the translation when there is one, both when
-/// the mode asks for both, otherwise the transcript as heard.
-fn output_text(text: &str, translation: &Option<String>, mode: ComputerAudioOutputMode) -> String {
-    match (translation, mode) {
-        (Some(translated), ComputerAudioOutputMode::OriginalAndTranslation) => {
-            format!("{text}\n{translated}")
+fn output_update(
+    text: String,
+    mode: ComputerAudioOutputMode,
+    result: Result<Option<String>, String>,
+) -> Update {
+    let both = mode == ComputerAudioOutputMode::OriginalAndTranslation;
+    match result {
+        Ok(Some(translation)) => Update {
+            text: Some(crate::translation::format_output(mode, &text, &translation)),
+            translation: Some(translation),
+            ..Default::default()
+        },
+        Ok(None) => Update {
+            text: Some(text),
+            ..Default::default()
+        },
+        Err(error) => {
+            warn!("Computer Audio translation failed: {error}");
+            Update {
+                text: both.then_some(text),
+                error: Some(error),
+                ..Default::default()
+            }
         }
-        (Some(translated), _) => translated.clone(),
-        (None, _) => text.to_string(),
     }
 }
 
@@ -240,6 +253,33 @@ struct Destination {
     #[cfg(windows)]
     pinned: Option<pinned_target::PinnedTarget>,
     file: Option<PathBuf>,
+}
+
+impl Destination {
+    fn new(
+        app: &AppHandle,
+        session: &Arc<CaptureSession>,
+        type_into_apps: bool,
+        file: Option<PathBuf>,
+        lock_typing_target: bool,
+    ) -> Self {
+        #[cfg(not(windows))]
+        let _ = (app, session);
+        Self {
+            type_into_apps: type_into_apps && !lock_typing_target,
+            #[cfg(windows)]
+            pinned: (type_into_apps && lock_typing_target)
+                .then(|| pinned_target::PinnedTarget::start(app.clone(), session.clone())),
+            file,
+        }
+    }
+
+    fn publish(&self, app: &AppHandle, update: Update) {
+        if let Some(text) = &update.text {
+            deliver(app, self, text);
+        }
+        send(app, update);
+    }
 }
 
 fn deliver(app: &AppHandle, to: &Destination, text: &str) {
@@ -292,12 +332,26 @@ pub fn is_running() -> bool {
 
 pub fn status() -> ComputerAudioStatus {
     match RUNNING.lock().ok().as_deref().and_then(Option::as_ref) {
+        Some(session) if session.media_file => ComputerAudioStatus::Idle,
         Some(session) if session.recording.load(Ordering::Acquire) => {
             ComputerAudioStatus::Recording
         }
         Some(_) => ComputerAudioStatus::Preparing,
         None => ComputerAudioStatus::Idle,
     }
+}
+
+fn begin_session(media_file: bool) -> Result<Arc<CaptureSession>, String> {
+    let mut running = RUNNING.lock().map_err(|_| "capture lock poisoned")?;
+    if running.is_some() {
+        return Err("Computer audio is already being transcribed".into());
+    }
+    let session = Arc::new(CaptureSession {
+        media_file,
+        ..Default::default()
+    });
+    *running = Some(session.clone());
+    Ok(session)
 }
 
 /// A finished session releases the slot only if no newer one has taken it.
@@ -337,18 +391,10 @@ pub fn start(
     file: Option<PathBuf>,
     lock_typing_target: bool,
 ) -> Result<(), String> {
-    let session = Arc::new(CaptureSession::default());
-    {
-        let mut running = RUNNING.lock().map_err(|_| "capture lock poisoned")?;
-        if running.is_some() {
-            return Err("Computer audio is already being transcribed".into());
-        }
-        *running = Some(session.clone());
-    }
-
-    #[cfg(windows)]
-    let pinned = (type_into_apps && lock_typing_target)
-        .then(|| pinned_target::PinnedTarget::start(app.clone(), session.clone()));
+    let session = begin_session(false)?;
+    let mode = get_settings(&app).computer_audio_output_mode;
+    debug!("Computer Audio live output mode: {mode:?}");
+    let to = Destination::new(&app, &session, type_into_apps, file, lock_typing_target);
 
     let model_load = match app
         .state::<Arc<TranscriptionManager>>()
@@ -400,53 +446,18 @@ pub fn start(
         )
     });
 
-    let to = Destination {
-        type_into_apps: type_into_apps && !lock_typing_target,
-        #[cfg(windows)]
-        pinned,
-        file,
-    };
     let delivery_session = session.clone();
     std::thread::spawn(move || {
         for phrase in queue {
-            let result = transcribe(&app, phrase);
-            let left = pending.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
-            let update = match result {
-                Ok(text) => {
-                    info!(
-                        "Computer audio phrase gave {} characters",
-                        text.chars().count()
-                    );
-                    let mode = get_settings(&app).computer_audio_output_mode;
-                    let (translation, translation_error) = if text.is_empty() {
-                        (None, None)
-                    } else {
-                        translated(&app, &text, mode)
-                    };
-                    if !text.is_empty() {
-                        let delivered = output_text(&text, &translation, mode);
-                        deliver(&app, &to, &delivered);
-                        Update {
-                            text: Some(delivered),
-                            translation,
-                            error: translation_error,
-                            pending: left,
-                            ..Default::default()
-                        }
-                    } else {
-                        Update {
-                            pending: left,
-                            ..Default::default()
-                        }
-                    }
-                }
+            let mut update = match transcribe(&app, phrase) {
+                Ok(text) => phrase_update(&app, text, mode),
                 Err(e) => Update {
                     error: Some(e),
-                    pending: left,
                     ..Default::default()
                 },
             };
-            send(&app, update);
+            update.pending = pending.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+            to.publish(&app, update);
         }
         // The capture thread has ended, however it ended.
         if finish(&delivery_session) {
@@ -454,6 +465,9 @@ pub fn start(
                 &app,
                 Update {
                     done: true,
+                    no_playback: delivery_session.recording.load(Ordering::Acquire)
+                        && !delivery_session.received_playback.load(Ordering::Acquire)
+                        && mode != ComputerAudioOutputMode::Original,
                     ..Default::default()
                 },
             );
@@ -628,14 +642,39 @@ fn capture(
     if let Some(phrase) = segmenter.finish() {
         emit(phrase);
     }
+    session
+        .received_playback
+        .store(received.get() > 0, Ordering::Release);
     debug!("Computer Audio PCM: input_hz={rate} received={} resampled={} processed={} filtered={}, device_drops=unknown",
         received.get(), resampled.get(), sent.get(), resampled.get().saturating_sub(sent.get()));
 }
 
 /// Transcribe a whole audio or video file, reporting each piece as it is done.
-pub fn transcribe_file(app: &AppHandle, path: &Path) -> Result<(), String> {
+pub fn transcribe_file(
+    app: &AppHandle,
+    path: &Path,
+    type_into_apps: bool,
+    file: Option<PathBuf>,
+    lock_typing_target: bool,
+) -> Result<(), String> {
+    let session = begin_session(true)?;
+    let destination = Destination::new(app, &session, type_into_apps, file, lock_typing_target);
+    let result = transcribe_file_pieces(app, path, &session, &destination);
+    finish(&session);
+    result
+}
+
+fn transcribe_file_pieces(
+    app: &AppHandle,
+    path: &Path,
+    session: &CaptureSession,
+    destination: &Destination,
+) -> Result<(), String> {
+    let settings = get_settings(app);
+    let mode = settings.computer_audio_output_mode;
+    debug!("Computer Audio file output mode: {mode:?}");
     let samples = decode_audio_file(path).map_err(|e| e.to_string())?;
-    let vad_enabled = get_settings(app).vad_enabled;
+    let vad_enabled = settings.vad_enabled;
     let pieces = if vad_enabled {
         split_at_quiet(&samples, FILE_PIECE)
     } else {
@@ -643,35 +682,44 @@ pub fn transcribe_file(app: &AppHandle, path: &Path) -> Result<(), String> {
     };
     let total = pieces.len();
     for (i, piece) in pieces.into_iter().enumerate() {
+        if session.stopped.load(Ordering::Acquire) {
+            break;
+        }
         if vad_enabled && rms(piece) < SILENCE_RMS {
             continue;
         }
         let text = transcribe(app, piece.to_vec())?;
-        let mode = get_settings(app).computer_audio_output_mode;
-        let (translation, translation_error) = if text.is_empty() {
-            (None, None)
-        } else {
-            translated(app, &text, mode)
-        };
-        let delivered = (!text.is_empty()).then(|| output_text(&text, &translation, mode));
-        send(
-            app,
-            Update {
-                text: delivered,
-                translation,
-                error: translation_error,
-                pending: total - i - 1,
-                ..Default::default()
-            },
-        );
+        let mut update = phrase_update(app, text, mode);
+        update.pending = total - i - 1;
+        destination.publish(app, update);
     }
-    translation::release();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_translation_does_not_publish_source_as_translated_output() {
+        let source = "آپ کا نام کیا ہے".to_string();
+        let failure = Err("IndicTrans2 failed".to_string());
+        let english = output_update(
+            source.clone(),
+            ComputerAudioOutputMode::TranslateToEnglish,
+            failure.clone(),
+        );
+        assert!(english.text.is_none());
+        assert_eq!(english.error.as_deref(), Some("IndicTrans2 failed"));
+
+        let both = output_update(
+            source.clone(),
+            ComputerAudioOutputMode::OriginalAndTranslation,
+            failure,
+        );
+        assert_eq!(both.text, Some(source));
+        assert_eq!(both.error.as_deref(), Some("IndicTrans2 failed"));
+    }
 
     #[test]
     fn a_pause_ends_a_phrase_and_silence_alone_never_does() {

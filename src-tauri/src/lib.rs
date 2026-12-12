@@ -466,16 +466,19 @@ mod headless_guard_tests {
     }
 }
 
-/// Headless one-shot transcription for the `--transcribe-file` / `--list-devices`
-/// path. Drives the same `TranscriptionManager::transcribe` the app uses; no
-/// mic, no VAD, no download. Returns a process exit code (0 ok, 1 runtime
-/// failure, 2 bad input/usage).
+const LOCAL_URDU_FONT: &str = "JameelNooriNastaleeq.ttf";
+const MAX_LOCAL_FONT: usize = 16 * 1024 * 1024;
+
+fn valid_local_font(bytes: &[u8]) -> bool {
+    (12..=MAX_LOCAL_FONT).contains(&bytes.len()) && bytes.starts_with(&[0, 1, 0, 0])
+}
+
 #[tauri::command]
 async fn read_local_urdu_font(app: AppHandle) -> Result<tauri::ipc::Response, String> {
     use tokio::io::AsyncReadExt;
 
-    let path = crate::portable::resolve_app_data(&app, "JameelNooriNastaleeq.ttf")
-        .map_err(|e| e.to_string())?;
+    let path =
+        crate::portable::resolve_app_data(&app, LOCAL_URDU_FONT).map_err(|e| e.to_string())?;
     let file = match tokio::fs::File::open(path).await {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -483,18 +486,49 @@ async fn read_local_urdu_font(app: AppHandle) -> Result<tauri::ipc::Response, St
         }
         Err(error) => return Err(error.to_string()),
     };
-    const MAX_FONT: usize = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
-    file.take((MAX_FONT + 1) as u64)
+    file.take((MAX_LOCAL_FONT + 1) as u64)
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_FONT || !bytes.starts_with(&[0, 1, 0, 0]) {
+    if !valid_local_font(&bytes) {
         return Err("Invalid local Urdu TrueType font".into());
     }
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+#[tauri::command]
+fn install_local_urdu_font(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    use std::io::Write;
+
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected binary font data".into());
+    };
+    if !valid_local_font(bytes) {
+        return Err("Invalid local Urdu TrueType font".into());
+    }
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INSTALL.lock().map_err(|error| error.to_string())?;
+    let path = crate::portable::resolve_app_data(&app, LOCAL_URDU_FONT)
+        .map_err(|error| error.to_string())?;
+    let pending = path.with_extension(format!("ttf.{}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&pending)
+        .map_err(|error| error.to_string())?;
+    let result = file.write_all(bytes);
+    drop(file);
+    if let Err(error) = result.and_then(|()| std::fs::rename(&pending, path)) {
+        let _ = std::fs::remove_file(pending);
+        return Err(error.to_string());
+    }
+    let _ = app.emit("local-urdu-font-changed", ());
+    Ok(())
+}
+
+/// Headless one-shot transcription for the `--transcribe-file` / `--list-devices`
+/// path. Drives the same `TranscriptionManager::transcribe` the app uses.
 fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     use std::time::Instant;
 
@@ -938,6 +972,8 @@ pub fn run(cli_args: CliArgs) {
             commands::audio::is_computer_audio_running,
             commands::audio::transcribe_media_file,
             commands::audio::save_text_file,
+            commands::translation::translate_text,
+            commands::translation::cancel_text_translation,
             commands::history::update_history_limit,
             commands::history::update_recording_retention_period,
             helpers::clamshell::is_laptop,
@@ -965,7 +1001,7 @@ pub fn run(cli_args: CliArgs) {
 
     let invoke_handler = specta_builder.invoke_handler();
     let local_font_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
-        tauri::generate_handler![read_local_urdu_font];
+        tauri::generate_handler![read_local_urdu_font, install_local_urdu_font];
 
     // The headless path must run as its own instance (see the single-instance
     // note below), not forward to an already-running app.
@@ -1313,7 +1349,10 @@ pub fn run(cli_args: CliArgs) {
             _ => {}
         })
         .invoke_handler(move |invoke| {
-            if invoke.message.command() == "read_local_urdu_font" {
+            if matches!(
+                invoke.message.command(),
+                "read_local_urdu_font" | "install_local_urdu_font"
+            ) {
                 local_font_handler(invoke)
             } else {
                 invoke_handler(invoke)

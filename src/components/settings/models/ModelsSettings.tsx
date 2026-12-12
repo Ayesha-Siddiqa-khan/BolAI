@@ -16,6 +16,12 @@ import { useModelEntries } from "./modelEntries";
 import LibraryModels from "@/features/registry/LibraryModels";
 import { LicenceDialog, ManagedExtras, ManagedFooter } from "./managedModels";
 import { MedAsrExtras } from "./MedAsrExtras";
+import {
+  TRANSLATION_MODELS,
+  TranslationCatalogueRow,
+  type TranslationEntry,
+} from "../computer-audio/TranslationModels";
+import type { Entry } from "./modelEntries";
 
 /** Past this many models on disk, the rest fold under "Show N more". */
 const YOURS_LIMIT = 5;
@@ -54,7 +60,8 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
   const { t } = useTranslation();
   const loading = useModelStore((s) => s.loading);
   const { facts, lists } = useModelEntries();
-  const { filters, setFilters, searching, matches } = useModelFilters();
+  const { filters, setFilters, searching, matches, matchesQuery } =
+    useModelFilters();
   const [more, setMore] = useState(false);
 
   if (loading) {
@@ -110,11 +117,22 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     note: t("managedModels.medicalNote"),
     after: <ManagedFooter ids={lists.medicalManaged.map((e) => e.id)} />,
   };
+  const translation: TableSection<TranslationEntry> = {
+    key: "translation",
+    label: t("computerAudio.translation.heading"),
+    rows: TRANSLATION_MODELS.filter(({ id, nameKey }) => {
+      const name = t(nameKey);
+      return matchesQuery(
+        `${name} ${name.replace(/-/g, " ")} ${id} ${t("computerAudio.translation.heading")}`,
+      );
+    }),
+  };
 
-  const sections: TableSection[] = searching
+  const sections: TableSection<Entry | TranslationEntry>[] = searching
     ? [
         managed,
         urdu,
+        translation,
         medical,
         {
           key: "yours",
@@ -141,6 +159,7 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
     : [
         managed,
         urdu,
+        translation,
         medical,
         {
           key: "yours",
@@ -196,13 +215,17 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
         sections={sections.filter(
           (s) => s.rows.length || (s.key === "yours" && !searching),
         )}
-        renderRow={(e) => (
-          <React.Fragment key={e.id}>
-            <ModelRow entry={e} />
-            {managedIds.has(e.id) && <ManagedExtras id={e.id} />}
-            {e.model?.id === "medasr" && <MedAsrExtras />}
-          </React.Fragment>
-        )}
+        renderRow={(e) =>
+          "nameKey" in e ? (
+            <TranslationCatalogueRow key={e.id} entry={e} />
+          ) : (
+            <React.Fragment key={e.id}>
+              <ModelRow entry={e} />
+              {managedIds.has(e.id) && <ManagedExtras id={e.id} />}
+              {e.model?.id === "medasr" && <MedAsrExtras />}
+            </React.Fragment>
+          )
+        }
         actionsHead={<Legend tier={facts.tier} />}
         footer={
           !searching && (

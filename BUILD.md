@@ -305,12 +305,13 @@ bun run tauri build --bundles nsis --no-sign
 # Or compile a release binary without the installer/signing step:
 bun run tauri build --no-bundle
 ```
+
 For a private Windows build that includes the project's `JameelNooriNastaleeq.ttf`, run
 `bun run tauri build --config src-tauri/tauri.local-font.conf.json` from the
 repository root. Development mode also uses the supplied font. Distributable
-builds use an installed copy or the system Urdu fallback. To make a user-supplied
-copy available to a standard build, place `JameelNooriNastaleeq.ttf` in the BOL AI
-application data folder and restart. On Windows that folder is
+builds use an installed copy or the system Urdu fallback. In Computer Audio,
+use **Choose Jameel Noori Nastaleeq…** to load your own TTF immediately and save
+it for future launches. On Windows the font is stored in
 `%APPDATA%\com.bolai.desktop` for a standard install and `Data` for a portable one.
 
 ## Comparing VAD on a recording

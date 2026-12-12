@@ -21,17 +21,19 @@ const size = (bytes: number) => formatModelSize(Math.round(bytes / 1e6));
 export const useManagedDetails = (id: string | null, version = "") => {
   const [details, setDetails] = useState<ManagedModelDetails | null>(null);
   useEffect(() => {
+    if (!id) {
+      setDetails(null);
+      return;
+    }
     let live = true;
-    setDetails(null);
-    if (!id) return;
     void commands.getManagedModelDetails(id).then((r) => {
-      if (live && r.status === "ok") setDetails(r.data);
+      if (live) setDetails(r.status === "ok" ? r.data : null);
     });
     return () => {
       live = false;
     };
   }, [id, version]);
-  return details;
+  return details?.id === id ? details : null;
 };
 
 const Facts: React.FC<{ rows: [string, React.ReactNode][] }> = ({ rows }) => (
@@ -301,13 +303,17 @@ const useElapsed = (id: string, running: boolean) => {
 };
 
 /** The install's progress, as a strip directly under its row. */
-const ProgressStrip: React.FC<{ id: string }> = ({ id }) => {
+export const ProgressStrip: React.FC<{ id: string; weightBytes?: number }> = ({
+  id,
+  weightBytes,
+}) => {
   const { t } = useTranslation();
   const progress = useModelStore((s) => s.downloadProgress[id]);
   const downloading = useModelStore((s) => id in s.downloadingModels);
   const verifying = useModelStore((s) => id in s.verifyingModels);
   const weights = useModelStore(
-    (s) => (s.models.find((m) => m.id === id)?.size_mb ?? 0) * 1e6,
+    (s) =>
+      weightBytes ?? (s.models.find((m) => m.id === id)?.size_mb ?? 0) * 1e6,
   );
   const elapsed = useElapsed(id, downloading || verifying);
   if (!downloading && !verifying) return null;

@@ -22,11 +22,13 @@ export const isDense = (langs: string[]) =>
 
 /** The grade, speed and size columns: the same grid in heads and rows. */
 export const columnsClass = (langs: string[]) =>
-  gradeMode(langs) === "overall"
-    ? "grid-cols-[44px_40px_52px] gap-x-[6px]"
-    : isDense(langs)
-      ? "grid-cols-[repeat(var(--n),26px)_36px_50px] gap-x-[3px]"
-      : "grid-cols-[repeat(var(--n),32px)_40px_52px] gap-x-[6px]";
+  langs.length === 0
+    ? "grid-cols-[40px_52px] gap-x-[6px]"
+    : gradeMode(langs) === "overall"
+      ? "grid-cols-[44px_40px_52px] gap-x-[6px]"
+      : isDense(langs)
+        ? "grid-cols-[repeat(var(--n),26px)_36px_50px] gap-x-[3px]"
+        : "grid-cols-[repeat(var(--n),32px)_40px_52px] gap-x-[6px]";
 
 export const columnsStyle = (langs: string[]) =>
   ({ "--n": langs.length }) as React.CSSProperties;

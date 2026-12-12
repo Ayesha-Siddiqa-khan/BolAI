@@ -14,20 +14,58 @@ import {
   useIsTarget,
   usePlace,
   type Entry,
+  type Place,
 } from "./modelEntries";
 
-/** A Models page row: the shared table row plus use, stop and delete. */
+/** Connect the catalogue controls to speech model selection. */
 export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
-  const { t } = useTranslation();
   const place = usePlace(entry.id);
   const target = useIsTarget(entry.id);
   const locked = useModelsLocked();
-  const percent = useModelStore(
-    (s) => s.downloadProgress[entry.id]?.percentage ?? 0,
-  );
-  // Its progress has a strip of its own under the row.
   const managed = useModelStore(
     (s) => s.models.find((m) => m.id === entry.id)?.source === "Managed",
+  );
+  return (
+    <CatalogueModelRow
+      entry={entry}
+      place={place}
+      target={target}
+      locked={locked}
+      managed={managed}
+      onPick={() => pickModel(entry.id)}
+      onCancel={() => cancelDownload(entry.id)}
+      onRemove={() => void useModelStore.getState().deleteModel(entry.id)}
+    />
+  );
+};
+
+/** The appearance and controls shared by the model categories. */
+export const CatalogueModelRow: React.FC<{
+  entry: Entry;
+  place: Place | "unavailable";
+  onPick?: () => void;
+  onCancel?: () => void;
+  onRemove?: () => void;
+  locked?: boolean;
+  target?: boolean;
+  managed?: boolean;
+  translation?: boolean;
+  selectionLocked?: boolean;
+}> = ({
+  entry,
+  place,
+  onPick,
+  onCancel,
+  onRemove,
+  locked = false,
+  target = false,
+  managed = false,
+  translation = false,
+  selectionLocked = false,
+}) => {
+  const { t } = useTranslation();
+  const percent = useModelStore(
+    (s) => s.downloadProgress[entry.id]?.percentage ?? 0,
   );
   const [asking, setAsking] = useState(false);
   // Pressed while locked: this row says why nothing happened.
@@ -45,8 +83,10 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
   const onDisk = place === "active" || place === "ready" || place === "loading";
   const on = place === "active";
   // While History transcribes, the model in use can't change or go away.
-  const deletable = onDisk && !(locked && on);
-  const inert = locked && place === "ready";
+  const unavailable = place === "unavailable";
+  const deletable = !!onRemove && onDisk && !(locked && on);
+  const inert =
+    unavailable || ((locked || selectionLocked) && place === "ready");
   const size = formatModelSize(entry.sizeMb);
   const download =
     place === "downloading" || place === "checking"
@@ -68,6 +108,8 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
         );
       case "remote":
         return <DownloadMark />;
+      case "unavailable":
+        return <Lock className="size-[13px] text-ink-3" aria-hidden="true" />;
       default:
         return null;
     }
@@ -76,10 +118,12 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
   // Page-only states; the table handles downloads, custom and old models.
   const line = asking ? (
     <span className="text-text">
-      {t(on ? "settings.models.deleteAskActive" : "settings.models.deleteAsk", {
-        name: entry.name,
-        size,
-      })}
+      {t(
+        on && !translation
+          ? "settings.models.deleteAskActive"
+          : "settings.models.deleteAsk",
+        { name: entry.name, size },
+      )}
     </span>
   ) : (locked && on) || (told && inert) ? (
     t("modelSelector.lockedWhileTranscribing")
@@ -98,12 +142,13 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
 
   // Pressing a download makes it the one to switch to when it's done.
   const act = () => {
-    if (asking || on || place === "loading") return;
+    if (asking || on || place === "loading" || unavailable) return;
+    if (selectionLocked && place === "ready") return;
     if (inert) {
       setTold(true);
       return;
     }
-    pickModel(entry.id);
+    onPick?.();
   };
 
   const slotClass =
@@ -116,7 +161,7 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            cancelDownload(entry.id);
+            onCancel?.();
           }}
           title={label}
           aria-label={label}
@@ -170,7 +215,7 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
         onClick={(e) => {
           e.stopPropagation();
           setAsking(false);
-          void useModelStore.getState().deleteModel(entry.id);
+          if (deletable) onRemove?.();
         }}
       >
         {t("common.delete")}
@@ -188,6 +233,8 @@ export const ModelRow: React.FC<{ entry: Entry }> = ({ entry }) => {
       slot={slot}
       tail={ask || undefined}
       inert={inert}
+      wrapDescription={unavailable}
+      role={translation ? "checkbox" : "radio"}
       onDisk={onDisk}
       onActivate={act}
       onKeyDown={(e) => {

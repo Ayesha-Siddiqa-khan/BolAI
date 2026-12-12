@@ -101,14 +101,6 @@ async changeTranslateToEnglishSetting(enabled: boolean) : Promise<Result<null, s
     else return { status: "error", error: e  as any };
 }
 },
-async changeComputerAudioOutputModeSetting(mode: ComputerAudioOutputMode) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("change_computer_audio_output_mode_setting", { mode }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async changeSelectedLanguageSetting(language: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_selected_language_setting", { language }) };
@@ -426,6 +418,14 @@ async changeVadTuningSetting(tuning: VadTuning, restore: boolean) : Promise<Resu
 async changeLongFormChunkingSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_long_form_chunking_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeComputerAudioOutputModeSetting(mode: ComputerAudioOutputMode) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_computer_audio_output_mode_setting", { mode }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1274,9 +1274,9 @@ async isComputerAudioRunning() : Promise<ComputerAudioStatus> {
  * Transcribe an audio or video file; the text arrives as `computer-audio`
  * events.
  */
-async transcribeMediaFile(path: string) : Promise<Result<null, string>> {
+async transcribeMediaFile(path: string, typeIntoApps: boolean | null, file: string | null, lockTypingTarget: boolean | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("transcribe_media_file", { path }) };
+    return { status: "ok", data: await TAURI_INVOKE("transcribe_media_file", { path, typeIntoApps, file, lockTypingTarget }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1289,6 +1289,22 @@ async saveTextFile(path: string, text: string) : Promise<Result<null, string>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Translate text for the Text Translation page. Runs off the UI thread; the
+ * loaded model is reused by later calls. `request_id` lets a newer request
+ * stop an older one between chunks.
+ */
+async translateText(text: string, target: Language, requestId: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("translate_text", { text, target, requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelTextTranslation() : Promise<void> {
+    await TAURI_INVOKE("cancel_text_translation");
 },
 async updateHistoryLimit(limit: number) : Promise<Result<null, string>> {
     try {
@@ -1454,7 +1470,7 @@ transcribe_gpu_device?: string | null; extra_recording_buffer_ms?: number; vad_e
 /**
  * Experimental detector implementation. Silero remains the stable default.
  */
-vad_backend?: VadBackend; vad_tuning?: VadTuning;
+vad_backend?: VadBackend; vad_tuning?: VadTuning; 
 /**
  * Decode long audio in chunks for models whose accuracy degrades on it.
  * With VAD disabled, use fixed windows.
@@ -1470,12 +1486,12 @@ language_detection_window_secs?: number;
  * not gated on this — that follows model capability. Migrated from the old
  * `overlay_position` (position `none` → style `None`).
  */
-overlay_style?: OverlayStyle;
+overlay_style?: OverlayStyle; 
 /**
  * MedASR decoding mode: Standard (lightweight greedy CTC) or Enhanced
  * (CTC beam search with Google's 6-gram KenLM language model).
  */
-medasr_decoding_mode?: MedAsrDecodingMode;
+medasr_decoding_mode?: MedAsrDecodingMode; 
 /**
  * An already-downloaded, verified KenLM file, kept in its original location.
  */
@@ -1527,6 +1543,11 @@ export type ClearHistoryResult = { deleted: number; kept_saved: number;
  */
 failed: number }
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
+/**
+ * What Computer Audio writes out: the transcript as heard, its translation,
+ * or both. Translation runs after transcription with the IndicTrans2 models.
+ */
+export type ComputerAudioOutputMode = "original" | "translate_to_urdu" | "translate_to_english" | "original_and_translation"
 export type ComputerAudioStatus = "idle" | "preparing" | "recording"
 export type CustomSounds = { start: boolean; stop: boolean }
 /**
@@ -1602,6 +1623,10 @@ export type KeyboardImplementation = "tauri" | "handy_keys" |
 "none"
 export type LLMPrompt = { id: string; name: string; prompt: string }
 /**
+ * The language a phrase is translated into.
+ */
+export type Language = "english" | "urdu"
+/**
  * When Handy's spoken-language detector picks the language for Auto.
  */
 export type LanguageDetectionMode = 
@@ -1663,29 +1688,28 @@ export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * What the Models page shows before and after installing.
  */
-export type ManagedModelDetails = { id: string; name: string; licence: string; runtime_licence: string; permitted_use: string; licence_url: string; requirements: string; licence_accepted: boolean; installed: boolean;
+export type ManagedModelDetails = { id: string; name: string; licence: string; runtime_licence: string; permitted_use: string; licence_url: string; requirements: string; licence_accepted: boolean; installed: boolean; 
 /**
  * Dictation has produced text with this installation.
  */
-verified: boolean;
+verified: boolean; 
 /**
  * Model folder plus the shared runtime, measured.
  */
-installed_bytes: number; weight_bytes: number;
+installed_bytes: number; weight_bytes: number; 
 /**
  * Bytes the user has to import themselves, and which ones are still absent.
  */
-import_bytes: number; missing_imports: string[];
+import_bytes: number; missing_imports: string[]; 
 /**
  * Where the imported files come from. Empty when nothing is imported.
  */
-source_url: string; runtime_bytes: number;
+source_url: string; runtime_bytes: number; 
 /**
  * True when `runtime_bytes` is measured rather than estimated.
  */
 runtime_measured: boolean; free_bytes: number | null; model_path: string; runtime_path: string }
 export type MedAsrDecodingMode = "standard" | "enhanced"
-export type ComputerAudioOutputMode = "original" | "translate_to_urdu" | "translate_to_english" | "original_and_translation"
 export type MedAsrLmStatus = { installed: boolean; path: string | null; size_bytes: number; expected_size_bytes: number; licence_accepted: boolean; licence_url: string; repo_url: string; filename: string }
 export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
@@ -1693,32 +1717,32 @@ export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null
  * Where a model comes from and how Handy obtains it — the routing discriminant
  * for downloading and on-disk resolution.
  */
-export type ModelSource =
+export type ModelSource = 
 /**
  * Direct HTTP download from a URL (current blob.handy.computer hosting).
  */
-{ Url: { url: string;
+{ Url: { url: string; 
 /**
  * Expected SHA-256 for integrity verification; `None` skips it.
  */
-sha256: string | null } } |
+sha256: string | null } } | 
 /**
  * A file inside a Hugging Face Hub repo, fetched via hf-hub into the shared
  * HF cache (so other tools reuse it). The file within the repo is
  * [`ModelInfo::filename`].
  */
-{ HuggingFace: { repo_id: string; revision: string } } |
+{ HuggingFace: { repo_id: string; revision: string } } | 
 /**
  * Already present on disk — a user-provided custom model, or one discovered
  * in a shared cache. Nothing to download.
  */
-"Local" |
+"Local" | 
 /**
  * Downloaded and run by BOL AI with its own inference engine; see
  * [`crate::managed`].
  */
 "Managed"
-export type ModelStatus = "compatible_testing_required" | "runtime_missing" | "incomplete_package" | "unsupported_on_this_profile" | "architecture_unverified" | "not_a_model" |
+export type ModelStatus = "compatible_testing_required" | "runtime_missing" | "incomplete_package" | "unsupported_on_this_profile" | "architecture_unverified" | "not_a_model" | 
 /**
  * Only set after a recorded successful inference.
  */
@@ -1727,12 +1751,12 @@ export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "
 /**
  * A model plus its computed status, for the UI.
  */
-export type ModelView = { model: RegistryModel; status: ModelStatus;
+export type ModelView = { model: RegistryModel; status: ModelStatus; 
 /**
  * Ids of runtimes that could run it.
  */
 runtime_ids: string[] }
-export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource;
+export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource; 
 /**
  * What only Rust knows, such as a model name or a raw error.
  */
@@ -1741,11 +1765,11 @@ detail: string | null }
  * The frontend maps each code to its text in `src/lib/notices.ts`.
  */
 export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "PasteBlockedElevated" | "NoMicrophone" | "MicrophoneSilent" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "NoModelSelected" | "PostProcessFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed"
-export type NoticeLevel =
+export type NoticeLevel = 
 /**
  * Nothing came out, or Handy can't do its job.
  */
-"error" |
+"error" | 
 /**
  * The user got a result, but not the one they set up.
  */
@@ -1756,11 +1780,11 @@ export type NoticeLevel =
  * `Model` is a switch the user made in Settings or the tray.
  */
 export type NoticeSource = "dictation" | "file" | "model"
-export type NoticesChanged = {
+export type NoticesChanged = { 
 /**
  * Every active notice, newest first.
  */
-notices: Notice[];
+notices: Notice[]; 
 /**
  * `None` when a notice was cleared.
  */
@@ -1780,11 +1804,11 @@ export type PermissionAccess = "allowed" | "denied" | "unknown"
  * Request format a post-processing endpoint speaks. Built-in providers have a
  * fixed format; only the custom provider lets the user change it.
  */
-export type PostProcessApiFormat =
+export type PostProcessApiFormat = 
 /**
  * OpenAI-compatible Chat Completions (`/chat/completions`)
  */
-"openai" |
+"openai" | 
 /**
  * Anthropic Messages (`/messages`)
  */
@@ -1793,11 +1817,11 @@ export type PostProcessProvider = { id: string; label: string; base_url: string;
 /**
  * What the user must confirm before a model can be used.
  */
-export type PythonProposal = {
+export type PythonProposal = { 
 /**
  * True when no approved interpreter exists for this model yet.
  */
-needs_approval: boolean;
+needs_approval: boolean; 
 /**
  * A Python found in the library that already has the needed package.
  */
@@ -1805,60 +1829,60 @@ candidate: string | null }
 /**
  * Recording phase events for windows that follow along (onboarding's Try it).
  */
-export type RecordingPhase =
+export type RecordingPhase = 
 /**
  * Recording began.
  */
-"started" |
+"started" | 
 /**
  * The key came up before the hold threshold (or the binding toggles):
  * recording stays on until the next press.
  */
-"locked" |
+"locked" | 
 /**
  * Recording ended; transcription follows.
  */
-"stopped" |
+"stopped" | 
 /**
  * The session was cancelled.
  */
 "cancelled"
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 export type RecordingStateEvent = { phase: RecordingPhase }
-export type RegistryModel = {
+export type RegistryModel = { 
 /**
  * Stable id: hash of the canonical absolute path.
  */
-id: string; name: string;
+id: string; name: string; 
 /**
  * Canonical absolute path. The registry never copies or moves it.
  */
-path: string; task: Task; format: Format; size_bytes: number;
+path: string; task: Task; format: Format; size_bytes: number; 
 /**
  * Declared licence if a model card/config states one, else `None`.
  */
-licence: string | null;
+licence: string | null; 
 /**
  * Architecture string from GGUF header or config.json, if present.
  */
-architecture: string | null; notes: string[];
+architecture: string | null; notes: string[]; 
 /**
  * Files the packaging needs but which are missing.
  */
-missing_files: string[];
+missing_files: string[]; 
 /**
  * Set when a real inference has succeeded (user-run test only).
  */
-verified: boolean;
+verified: boolean; 
 /**
  * Languages the model card declares (lower-case codes); empty when unknown.
  */
 languages?: string[] }
-export type RegistryRuntime = { id: string; name: string; kind: RuntimeKind;
+export type RegistryRuntime = { id: string; name: string; kind: RuntimeKind; 
 /**
  * Absolute path to an approved executable/environment, if external.
  */
-executable: string | null;
+executable: string | null; 
 /**
  * SHA-256 of the executable at approval time. A mismatch revokes approval.
  */
@@ -1868,19 +1892,19 @@ export type RegistrySnapshot = { roots: string[]; models: ModelView[]; runtimes:
  * A retired ONNX model found on disk.
  */
 export type RetiredModel = { id: string; name: string; size_mb: number; replacement_repo: string }
-export type RuntimeKind =
+export type RuntimeKind = 
 /**
  * Bundled `transcribe-cpp` worker (ASR GGML/GGUF).
  */
-"transcribe_cpp" |
+"transcribe_cpp" | 
 /**
  * External `llama.cpp` style server/CLI chosen by the user.
  */
-"llama_cpp" |
+"llama_cpp" | 
 /**
  * External Python environment (onnxruntime / ctranslate2 / faster-whisper …).
  */
-"python_env" |
+"python_env" | 
 /**
  * Any other executable the user explicitly approved.
  */
@@ -1888,32 +1912,32 @@ export type RuntimeKind =
 export type RuntimeStatus = "available" | "installed" | "not_installed" | "configuration_required" | "incompatible" | "disabled" | "error" | "testing_required"
 export type RuntimeView = { runtime: RegistryRuntime; status: RuntimeStatus }
 export type SecretMap = Partial<{ [key in string]: string }>
-export type SecureInputStatus = {
+export type SecureInputStatus = { 
 /**
  * Secure input is currently enabled (live check)
  */
-enabled: boolean;
+enabled: boolean; 
 /**
  * Enabled continuously long enough to be considered stuck (not just a
  * password field gaining momentary focus)
  */
-sustained: boolean; culprit_pid: number | null; culprit_name: string | null;
+sustained: boolean; culprit_pid: number | null; culprit_name: string | null; 
 /**
  * Carbon fallback registrations are currently active
  */
-fallback_active: boolean;
+fallback_active: boolean; 
 /**
  * Binding ids shadow-registered with identical semantics
  */
-covered_bindings: string[];
+covered_bindings: string[]; 
 /**
  * Side-specific binding ids widened to match either side while shadowed
  */
-degraded_bindings: string[];
+degraded_bindings: string[]; 
 /**
  * Binding ids that cannot fire at all (e.g. fn+key, registration failure)
  */
-uncovered_bindings: string[];
+uncovered_bindings: string[]; 
 /**
  * The user tried to record a shortcut while secure input was active.
  * Treated as user impact even when every binding is covered, so the
@@ -1923,15 +1947,15 @@ recorder_blocked: boolean }
 /**
  * How the transcribe shortcut's key events drive a recording.
  */
-export type ShortcutActivation =
+export type ShortcutActivation = 
 /**
  * Press to start, press again to stop.
  */
-"toggle" |
+"toggle" | 
 /**
  * Hold to record, release to stop.
  */
-"push_to_talk" |
+"push_to_talk" | 
 /**
  * Hold to record and release to stop, or tap to keep recording until the
  * next press. Which one it was is decided by how long the key was held
@@ -1943,13 +1967,13 @@ export type SoundTheme = "marimba" | "pop" | "custom"
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */
-export type StreamPhase =
+export type StreamPhase = 
 /**
  * Receiving audio / live text (or waiting for the stream to begin). Rust
  * does not emit this today; the frontend starts in this phase and Rust only
  * emits transitions away from it.
  */
-"listening" |
+"listening" | 
 /**
  * Finalizing or post-processing — show a spinner.
  */
@@ -1957,7 +1981,7 @@ export type StreamPhase =
 /**
  * Emitted to switch the streaming overlay to a working spinner.
  */
-export type StreamPhaseEvent = { phase: StreamPhase;
+export type StreamPhaseEvent = { phase: StreamPhase; 
 /**
  * Present only when `phase` is `Working`.
  */
@@ -1987,15 +2011,15 @@ export type TranscriptionCompleteEvent = { outcome: TranscriptionOutcome; audio_
  * A background transcription of one History entry.
  */
 export type TranscriptionJob = { entry_id: number; status: TranscriptionJobStatus }
-export type TranscriptionJobStatus =
+export type TranscriptionJobStatus = 
 /**
  * Waiting behind another job.
  */
-{ state: "queued" } |
+{ state: "queued" } | 
 /**
  * `percent` of the audio is transcribed.
  */
-{ state: "running"; percent: number } |
+{ state: "running"; percent: number } | 
 /**
  * The entry has its new text, or the job was cancelled.
  */
@@ -2003,19 +2027,19 @@ export type TranscriptionJobStatus =
 /**
  * How a dictation ended.
  */
-export type TranscriptionOutcome =
+export type TranscriptionOutcome = 
 /**
  * The text was typed.
  */
-"typed" |
+"typed" | 
 /**
  * Nothing was heard, so nothing was typed.
  */
-"empty" |
+"empty" | 
 /**
  * The microphone sent only digital silence (e.g. muted).
  */
-"silent" |
+"silent" | 
 /**
  * Transcribing or pasting failed.
  */

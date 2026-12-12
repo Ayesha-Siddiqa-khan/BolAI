@@ -44,6 +44,10 @@ interface ModelTableRowProps {
   inert?: boolean;
   /** Downloaded: never faded for missing your languages. */
   onDisk?: boolean;
+  /** Some translation modes use both directions at once. */
+  role?: "radio" | "checkbox";
+  /** Keep an unavailable model's explanation visible at narrow widths. */
+  wrapDescription?: boolean;
   /** View-transition names for onboarding's animations. */
   vt?: VtName;
 }
@@ -62,6 +66,8 @@ export const ModelTableRow: React.FC<ModelTableRowProps> = ({
   hint,
   inert = false,
   onDisk = false,
+  role: rowRole = "radio",
+  wrapDescription = false,
   vt,
 }) => {
   const { t } = useTranslation();
@@ -128,7 +134,7 @@ export const ModelTableRow: React.FC<ModelTableRowProps> = ({
 
   return (
     <div
-      role="radio"
+      role={rowRole}
       aria-checked={selected}
       aria-disabled={inert || undefined}
       tabIndex={0}
@@ -191,7 +197,7 @@ export const ModelTableRow: React.FC<ModelTableRowProps> = ({
         <span
           {...vt?.("d")}
           title={typeof shownLine === "string" ? shownLine : undefined}
-          className={`max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-ink-3 ${dim ? "opacity-60" : ""}`}
+          className={`max-w-full text-ink-3 ${wrapDescription ? "" : "overflow-hidden text-ellipsis whitespace-nowrap"} ${dim ? "opacity-60" : ""}`}
         >
           {shownLine}
         </span>

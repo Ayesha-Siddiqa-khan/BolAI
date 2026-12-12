@@ -9,6 +9,7 @@ import {
   Sparkles,
   Cpu,
   Library,
+  Languages,
 } from "lucide-react";
 import BolAILogo from "./icons/BolAILogo";
 import BolAIMark from "./icons/BolAIMark";
@@ -23,6 +24,7 @@ import {
 } from "./settings";
 import RegistrySettings from "../features/registry/RegistrySettings";
 import { ComputerAudio } from "./settings/computer-audio/ComputerAudio";
+import { TextTranslation } from "../features/text-translation/TextTranslation";
 
 export type SidebarSection = keyof typeof SECTIONS_CONFIG;
 
@@ -53,6 +55,12 @@ export const SECTIONS_CONFIG = {
     labelKey: "sidebar.computerAudio",
     icon: AudioLines,
     component: ComputerAudio,
+    enabled: () => true,
+  },
+  textTranslation: {
+    labelKey: "sidebar.textTranslation",
+    icon: Languages,
+    component: TextTranslation,
     enabled: () => true,
   },
   history: {

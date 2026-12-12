@@ -1,141 +1,183 @@
-/** The two IndicTrans2 bundles Computer Audio uses to translate its output. */
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands } from "@/bindings";
-import { Button } from "@/components/ui/Button";
-import { formatModelSize } from "@/lib/utils/format";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { arch, platform } from "@tauri-apps/plugin-os";
+import { ModelTableContext } from "@/components/shared/modelTable/context";
+import { makeGrading } from "@/lib/models/grading";
+import { downloadStateOf } from "@/lib/models/downloadState";
 import { useModelStore } from "@/stores/modelStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { CatalogueModelRow } from "../models/ModelRow";
 import {
   LicenceDialog,
   markInstallStart,
+  ProgressStrip,
   useLicenceRequest,
   useManagedDetails,
 } from "../models/managedModels";
 
-const MODELS = [
+export const TRANSLATION_MODELS = [
   {
     id: "indictrans2-en-ur-int8",
-    key: "computerAudio.translation.englishToUrdu",
+    nameKey: "computerAudio.translation.englishToUrdu",
+    mode: "translate_to_urdu",
   },
   {
     id: "indictrans2-ur-en-int8",
-    key: "computerAudio.translation.urduToEnglish",
+    nameKey: "computerAudio.translation.urduToEnglish",
+    mode: "translate_to_english",
+  },
+  {
+    id: "seamless-streaming",
+    nameKey: "computerAudio.translation.seamless.name",
+    mode: null,
   },
 ] as const;
 
-const TranslationModel: React.FC<{
-  id: string;
-  label: string;
-  version: number;
-  refresh: () => void;
-}> = ({ id, label, version, refresh }) => {
-  const { t } = useTranslation();
-  const details = useManagedDetails(id, `${version}`);
-  const downloading = useModelStore((s) => id in s.downloadingModels);
-  const verifying = useModelStore((s) => id in s.verifyingModels);
-  const percent = useModelStore((s) => s.downloadProgress[id]?.percentage ?? 0);
+export type TranslationEntry = (typeof TRANSLATION_MODELS)[number];
 
-  const install = () => {
-    useLicenceRequest.setState({
-      request: {
-        id,
-        accept: () => {
-          markInstallStart(id);
-          void useModelStore
-            .getState()
-            .downloadModel(id)
-            .then((ok) => {
-              if (ok) refresh();
-            });
+const CHANGE_MODE = "computer_audio_output_mode";
+
+export const TranslationCatalogueRow: React.FC<{
+  entry: TranslationEntry;
+  selectionLocked?: boolean;
+}> = ({ entry, selectionLocked = false }) => {
+  const { t } = useTranslation();
+  const { id, mode, nameKey } = entry;
+  const supported =
+    mode !== null && platform() === "windows" && arch() === "x86_64";
+  const [version, setVersion] = useState(0);
+  const state = useModelStore((s) => downloadStateOf(s, id).state);
+  const outputMode = useSettingsStore((s) => s.settings?.[CHANGE_MODE]);
+  const storage = useSettingsStore((s) => s.settings?.managed_storage_dir);
+  const details = useManagedDetails(
+    mode ? id : null,
+    JSON.stringify([version, storage, state]),
+  );
+  const place = !supported
+    ? "unavailable"
+    : state === "downloading" || state === "checking"
+      ? state
+      : !details
+        ? "loading"
+        : details.installed
+          ? outputMode === mode || outputMode === "original_and_translation"
+            ? "active"
+            : "ready"
+          : "remote";
+
+  const pick = () => {
+    if (place === "ready" && mode) {
+      const settings = useSettingsStore.getState();
+      if (selectionLocked || settings.isUpdatingKey(CHANGE_MODE)) return;
+      void settings.updateSetting(CHANGE_MODE, mode);
+    } else if (place === "remote") {
+      useLicenceRequest.setState({
+        request: {
+          id,
+          accept: () => {
+            markInstallStart(id);
+            void useModelStore.getState().downloadModel(id);
+          },
         },
-      },
-    });
+      });
+    }
   };
 
   const remove = async () => {
-    const ok = await useModelStore.getState().deleteModel(id);
-    if (ok) refresh();
+    if (await useModelStore.getState().deleteModel(id)) {
+      setVersion((value) => value + 1);
+    }
   };
 
-  const state = downloading
-    ? t("managedModels.installing")
-    : verifying
-      ? t("managedModels.checking")
-      : details?.installed
-        ? t("managedModels.installed")
-        : t("managedModels.notInstalled");
-
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm">
-      <div className="min-w-0">
-        <p className="font-medium">
-          {label}
-          {details && (
-            <span className="ms-2 text-xs font-normal text-ink-3 tabular-nums">
-              {formatModelSize(Math.round(details.weight_bytes / 1e6))}
-            </span>
-          )}
-        </p>
-        <p role="status" className="text-xs text-ink-3 tabular-nums">
-          {downloading || verifying
-            ? `${state} · ${Math.round(percent)}%`
-            : state}
-        </p>
-      </div>
-      {downloading || verifying ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => void useModelStore.getState().cancelDownload(id)}
-        >
-          {t("computerAudio.translation.cancel")}
-        </Button>
-      ) : details?.installed ? (
-        <Button variant="secondary" size="sm" onClick={() => void remove()}>
-          {t("computerAudio.translation.remove")}
-        </Button>
+    <div>
+      <CatalogueModelRow
+        entry={{
+          id,
+          name: t(nameKey),
+          description: !mode
+            ? t("computerAudio.translation.seamless.unavailable")
+            : supported
+              ? t(
+                  mode === "translate_to_urdu"
+                    ? "computerAudio.outputModeTranslateToUrdu"
+                    : "computerAudio.outputModeTranslateToEnglish",
+                )
+              : t("computerAudio.translation.windowsOnly"),
+          sizeMb: Math.round((details?.weight_bytes ?? 0) / 1e6),
+          languages: [],
+          streaming: false,
+          translate: false,
+          quant: null,
+          kind: "catalog",
+        }}
+        place={place}
+        onPick={pick}
+        onCancel={() => void useModelStore.getState().cancelDownload(id)}
+        onRemove={details?.installed ? () => void remove() : undefined}
+        managed
+        translation
+        selectionLocked={selectionLocked}
+      />
+      {mode ? (
+        <ProgressStrip id={id} weightBytes={details?.weight_bytes} />
       ) : (
-        <Button variant="secondary" size="sm" onClick={install}>
-          {t("computerAudio.translation.download")}
-        </Button>
+        <div className="ms-[42px] me-[14px] flex flex-wrap gap-x-3 text-xs text-ink-3">
+          <button
+            type="button"
+            className="underline hover:text-text"
+            onClick={() =>
+              void openUrl("https://huggingface.co/facebook/seamless-streaming")
+            }
+          >
+            {t("computerAudio.translation.seamless.requirements")}
+          </button>
+          <button
+            type="button"
+            className="underline hover:text-text"
+            onClick={() =>
+              void openUrl("https://creativecommons.org/licenses/by-nc/4.0/")
+            }
+          >
+            {t("computerAudio.translation.seamless.licence")}
+          </button>
+        </div>
       )}
     </div>
   );
 };
 
-/** Both directions, under the output-mode selector. */
-export const TranslationModels: React.FC = () => {
+const translationTable = {
+  grading: makeGrading([], "cpu", []),
+  actions: true,
+  highlighted: null,
+};
+
+export const TranslationModels: React.FC<{ selectionLocked?: boolean }> = ({
+  selectionLocked,
+}) => {
   const { t } = useTranslation();
-  const [version, setVersion] = useState(0);
-  const refresh = () => setVersion((v) => v + 1);
-
-  // The details are cached by version, so refresh once a download ends.
-  const activeDownloads = useModelStore(
-    (s) => Object.keys(s.downloadingModels).length,
-  );
-  useEffect(() => {
-    if (activeDownloads === 0) refresh();
-    // Only the end of an install matters here.
-  }, [activeDownloads]);
-
   return (
-    <div className="space-y-2">
-      <p className="text-sm font-medium">
+    <section aria-label={t("computerAudio.translation.heading")}>
+      <h2 className="text-sm font-medium">
         {t("computerAudio.translation.heading")}
-      </p>
+      </h2>
       <p className="text-xs text-ink-3">
         {t("computerAudio.translation.description")}
       </p>
-      {MODELS.map((model) => (
-        <TranslationModel
-          key={model.id}
-          id={model.id}
-          label={t(model.key)}
-          version={version}
-          refresh={refresh}
-        />
-      ))}
+      <ModelTableContext.Provider value={translationTable}>
+        <div className="flex flex-col gap-[4px]">
+          {TRANSLATION_MODELS.map((entry) => (
+            <TranslationCatalogueRow
+              key={entry.id}
+              entry={entry}
+              selectionLocked={selectionLocked}
+            />
+          ))}
+        </div>
+      </ModelTableContext.Provider>
       <LicenceDialog />
-    </div>
+    </section>
   );
 };

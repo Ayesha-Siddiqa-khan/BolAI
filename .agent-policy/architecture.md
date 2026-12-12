@@ -60,3 +60,33 @@ Rule going forward:
 - Run `bun run lint`, `bun run format:check`, and targeted tests before
   reporting completion. Run `cargo fmt` / `cargo clippy` for Rust changes.
 - Do not restructure directories that are unrelated to the task.
+
+## Model integrations
+
+These requirements apply to every new or updated ASR, translation, medical,
+TTS, and other AI model integration.
+
+1. Reuse the existing model catalogue components. Extend shared components when
+   needed instead of building a category-specific catalogue UI.
+2. Match the catalogue's row layout, typography, spacing, colours, alignment,
+   and hover behaviour across categories.
+3. Use the standard download icon, empty circle for installed inactive models,
+   and pink checkmark for active models.
+4. Configure the required runtime automatically through the app.
+5. Store models and runtimes in app-managed model storage.
+6. Show model size, download progress and speed when measured, and installation
+   status. Provide the standard cancellation and removal controls.
+7. Persist model selection and preferences across app restarts.
+8. Keep category state and runtime routing independent while sharing the
+   catalogue UI. Selecting a translation model must preserve the active ASR
+   model.
+9. Verify model compatibility, licences, actual file sizes, and runtime
+   requirements against the artifacts being integrated.
+10. Share compatible weights, dependencies, and runtime environments to avoid
+    duplicate downloads and installations.
+11. Preserve existing features and selections when adding models.
+12. Verify the actual desktop application, including the model's normal user
+    flow. Compilation and mocked previews supplement desktop verification.
+13. Keep unsupported models disabled with an Unavailable status and a reason.
+    Report what was tested and what remains unverified. Reserve fully operational
+    status for supported functionality verified in the desktop application.

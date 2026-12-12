@@ -445,9 +445,22 @@ pub fn is_computer_audio_running() -> crate::computer_audio::ComputerAudioStatus
 /// events.
 #[tauri::command]
 #[specta::specta]
-pub async fn transcribe_media_file(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn transcribe_media_file(
+    app: AppHandle,
+    path: String,
+    type_into_apps: Option<bool>,
+    file: Option<String>,
+    lock_typing_target: Option<bool>,
+) -> Result<(), String> {
+    let file = file.map(text_file).transpose()?;
     tokio::task::spawn_blocking(move || {
-        crate::computer_audio::transcribe_file(&app, std::path::Path::new(&path))
+        crate::computer_audio::transcribe_file(
+            &app,
+            std::path::Path::new(&path),
+            type_into_apps.unwrap_or(false),
+            file,
+            lock_typing_target.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Could not read the file: {e}"))?

@@ -684,7 +684,9 @@ impl ShortcutAction for TranscribeAction {
         // the larger panel, but it still switches from listening to a working
         // spinner while the stream finalizes. Non-streaming paths use the
         // compact transcribing pill (None no-ops in show_*).
-        let style = get_settings(app).overlay_style;
+        let settings = get_settings(app);
+        let style = settings.overlay_style;
+        let output_mode = settings.computer_audio_output_mode;
         // Capture this before finalizing the stream so every later working state
         // targets the same overlay that was shown for this transcription.
         let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
@@ -836,10 +838,56 @@ impl ShortcutAction for TranscribeAction {
                                 }
                             }
 
+                            let mut output = processed.final_text;
+                            if let Some(target) =
+                                crate::translation::target_for(output_mode, &output)
+                            {
+                                let app = ah.clone();
+                                let result = tauri::async_runtime::spawn_blocking(move || {
+                                    let translated =
+                                        crate::translation::translate(&app, &output, target)?;
+                                    Ok(crate::translation::format_output(
+                                        output_mode,
+                                        &output,
+                                        &translated,
+                                    ))
+                                })
+                                .await
+                                .map_err(|err| err.to_string())
+                                .and_then(|result| result);
+                                if rm.was_cancelled_since(cancel_generation) {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                    return;
+                                }
+                                output = match result {
+                                    Ok(text) => text,
+                                    Err(err) => {
+                                        error!("Dictation translation failed: {err}");
+                                        notices::raise(
+                                            &ah,
+                                            Notice::new(
+                                                NoticeCode::TranscriptionFailed,
+                                                NoticeSource::Dictation,
+                                            )
+                                            .with_detail(err),
+                                        );
+                                        set_tray_state(&ah, TrayIconState::Idle);
+                                        emit_transcription_complete(
+                                            &ah,
+                                            TranscriptionOutcome::Failed,
+                                            sample_count,
+                                            stop_time,
+                                        );
+                                        return;
+                                    }
+                                };
+                            }
+
                             // The user's hook only changes what gets pasted;
                             // history above keeps the text as produced.
                             let Some(final_text) = complete_unless_cancelled(
-                                crate::transcription_hook::apply(&ah, processed.final_text),
+                                crate::transcription_hook::apply(&ah, output),
                                 || rm.was_cancelled_since(cancel_generation),
                             )
                             .await

@@ -30,6 +30,8 @@ export const useModelFilters = () => {
   const { t, i18n } = useTranslation();
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const q = filters.query.trim().toLowerCase();
+  const matchesQuery = (text: string) =>
+    q.split(/\s+/).every((word) => text.toLowerCase().includes(word));
   const matches = (e: TableModel) => {
     const has = (c: Capability) => e[CAPABILITIES[c].flag];
     if (CAPABILITY_KEYS.some((c) => filters[c] && !has(c))) return false;
@@ -42,24 +44,23 @@ export const useModelFilters = () => {
         languageName(l, i18n.language),
         languageName(l, "en"),
       ]),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return q.split(/\s+/).every((w) => hay.includes(w));
+    ].join(" ");
+    return matchesQuery(hay);
   };
   return {
     filters,
     setFilters,
     searching: !!q || CAPABILITY_KEYS.some((c) => filters[c]),
     matches,
+    matchesQuery,
   };
 };
 
-export interface TableSection {
+export interface TableSection<Row = TableModel> {
   key: string;
   /** Shown in the sticky heads while scrolled under them, else as a divider label. */
   label: React.ReactNode;
-  rows: TableModel[];
+  rows: Row[];
   /** Small print over its rows. */
   note?: React.ReactNode;
   /** Under its rows (the Models page's empty note, Show more). */
@@ -77,13 +78,13 @@ export const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 const isTyping = (e: KeyboardEvent) =>
   e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey;
 
-interface ModelTableProps {
+interface ModelTableProps<Row> {
   grading: Grading;
   filters: Filters;
   setFilters: Dispatch<SetStateAction<Filters>>;
   /** Sections in order; the caller drops empty ones. */
-  sections: TableSection[];
-  renderRow: (entry: TableModel) => React.ReactNode;
+  sections: TableSection<Row>[];
+  renderRow: (entry: Row) => React.ReactNode;
   /** Head for the delete/stop column; omit for no such column. */
   actionsHead?: React.ReactNode;
   /** After the last section, under a rule. */
@@ -97,7 +98,7 @@ interface ModelTableProps {
 }
 
 /** The searchable, sectioned model list shared by onboarding's Show all and the Models page. */
-export const ModelTable: React.FC<ModelTableProps> = ({
+export const ModelTable = <Row,>({
   grading,
   filters,
   setFilters,
@@ -108,7 +109,7 @@ export const ModelTable: React.FC<ModelTableProps> = ({
   onEscape,
   focusOnMount = false,
   thinEdge = false,
-}) => {
+}: ModelTableProps<Row>) => {
   const { t } = useTranslation();
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const [current, setCurrent] = useState(sections[0]?.key ?? "");
